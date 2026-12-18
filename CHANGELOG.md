@@ -4,6 +4,224 @@
 
 ---
 
+<a id="v2420-2026-12-18"></a>
+## v2.42.0 (2026-12-18) — 全面适配官方 2.42.0 大版本：计算机操作/远程控制配对/原生语音/插件组合包自动更新/暂停环境全覆盖，整合自动恢复安全校验、空属性代码区与 WSL 发行版保护（整合 PR #183 `@jchen0102`、PR #186 & PR #187 `@zzj2004`）
+
+### 1. 官方 v2.42.0 全面拆包核验与主进程架构同步
+- **官方 `enable-i18n` 进展核验**：实测拆包官方 `v2.42.0` `language_server.exe` 内嵌前端与 `app.asar`，官方语言包已由 16 种扩充至 30 种，`i18n/zh-CN.json` 扩展至 `7,311` 条（`7,003` 条含中文 / `95.79%`，`245` 条与英文相同），并在 `main.js` 新增设置页「显示语言（`Display language for the application interface`）」与 `userCohort: ["google", "external"]`；但 `i18n` 特性默认仍为 `enabled: false`（受服务端 `enable-i18n` 开关门控），普通用户升级后默认仍显示英文界面。
+- **全量主进程与解包一致同步**：完整同步官方 `v2.42.0` `app.asar` 全部 `825` 个打包文件（`211/211` `dist/*.js`：新增 `computer/desktopHelperDriver.js`、`computer/browserDeniedNotice.js`、`computerActuator/intentFacade.js`、`scriptJailLockdown.js` 等 14 个模块，移除上游废弃的 `browserEngine/*` 与分平台 `mac/windowsComputerDriver.js` 5 个模块，更新 80 个模块）与 `378/378` `app.asar.unpacked` 文件；Electron Fuses 保持 `101100011` 安全放行，`localize.js` 全量主进程补丁 **0 跳过**。
+
+### 2. Web UI v2.42.0 全量新增界面覆盖、半译碰撞清零与 9 项新用户内容护盾
+- **覆盖 v2.42.0 全部新增功能（+144 净增零重复词条、+7 组首词分桶动态规则）**：全面补齐计算机操作状态（`Using computer · ...` 与浏览器组织策略提示）、远程控制配对（10 位配对码、二维码链接、过期倒计时与取消配对）、原生音频语音听写与网络/TLS/配额错误提示、插件组合包与自动更新状态、Chrome Cookie 导入单节点扩展形态、暂停环境媒体/PDF/工作区恢复、Token 费用摘要浮层（`Input`/`Output`/`Cache` / `Turn` / `Tot`）、新沙盒 Fork 及显示语言设置文案；同步修复 `Updated N plugins/sites`、`Add bundle installs N plugins`、`Added plugins sync...`、`Retry loading media` 与 `Imported N cookies from Chrome.` 5 类半译碰撞。
+- **新增 9 项 v2.42.0 用户内容护盾与 4 项 Markdown 控件放行**：在 `V241_USER_CONTENT_TESTIDS` 中纳入 `computer-app-policy-path`、`permission-upload-file-{label,path,stem,tail}`、`configure-branches-folder-label`、`compact-media-caption`、`rc-pairing-code` 与 `custom-mcp-server-url-readonly`，防止本地路径、上传文件名、分支目录、媒体标题、配对码与 MCP URL 被误译；在 `MARKDOWN_CARVED_OUT_TESTIDS` 中精准放行 `chat-automation-card-{enable,open}` 与 `webview-picked-element-{add-to-chat,comment}`，并扩展 `translateAriaActionLabel` 支持自动化详情、关闭/更新/取消配对等无障碍动词。
+- **官方 `zh-CN.json` 7,003 条中文零误改**：对官方 `v2.42.0` `zh-CN.json` 全部 `7,003` 条中文消息全量实测 **0 误改**，并覆盖 `203/308` 条官方未译完英文残留。
+
+### 3. 整合社区高质量安全与体验 PR（PR #183、PR #186、PR #187）
+- **内置简中复测指南（PR #183 `@jchen0102`）**：新增 `docs/native-zh-cn-verification.md` 及双语 README 索引，提供同窗口语言核对与离线 `zh-CN.json` 兼容性复测脚本。
+- **自动恢复同版官方原包防误判（PR #186 `@zzj2004`）**：在 `auto-restore.js` 候选筛选、手动/云端预检与暂存替换前统一复用 `isLocalizedAsar` 核验汉化标记，避免误放的同版本官方原包遮蔽有效缓存或误报 `RESTORED`（+4 组回归用例）。
+- **代码区空属性保护、WSL 发行版原名与无障碍标签补全（PR #187 `@zzj2004`）**：以 `hasCodeMarker()` 修复 `data-code=""` 空值属性穿透；保护 `Connect to WSL` 子菜单中本机发行版原名不被误译；修复无标题 `Open image 2 of 4, 3 more` 媒体解析；为 5 个原生 HTML 独立页补齐 `<html lang="zh-CN">` 并汉化通行密钥二维码 `aria-label`。
+- **全量打包与验收**：词典更新至 **`6,886` 键（`0` 重复、`0` 大小写冲突）**，`coreWords` **`118` 词**，`DYNAMIC_RULES` **`815` 组（`730` 首词索引 + `85` 通配）**，瘦身规格 `app.asar.ready` 体积 **`10,729,525` 字节（`10.23 MiB`）**（`211/211` `dist/*.js` + `378/378` unpacked 精确对齐），全工程 **92/92 组 TDD 测试套件 100% ALL GREEN**。
+
+---
+
+<a id="v2412-2026-12-17"></a>
+## v2.41.2 (2026-12-17) — 适配官方 2.41.2 版本、整合设置页 24.7x 切页性能优化、macOS 免改包防误杀与原生一键中文启动器（整合 PR #176 `@renayorha`、Fixes #178、PR #179 & PR #180 `@jchen0102`）
+
+### 1. 官方 v2.41.2 全面核验与零差异无缝同步
+- **官方更新与 `enable-i18n` 状态核验**：官方 `v2.41.2` 为会话保活单点热修（修复活跃会话可能意外退登的问题）；实测拆包官方 `v2.41.2` `language_server.exe` 内嵌前端与 `app.asar`，确认官方 `enable-i18n` 仍受云端特性开关门控、设置页尚未开放语言切换入口，且 `i18n/en.json` 与 `i18n/zh-CN.json` 与 `v2.41.1` 完全一致（0 增删改）。
+- **全量主进程与解包一致校验**：核验官方 `v2.41.2` `app.asar` 全部 816 个打包文件（`202/202` `dist/*.js` + `node_modules`）与 `378/378` `app.asar.unpacked` 文件——除 `package.json` 版本号更新为 `2.41.2` 外其余文件字节级一致，Electron Fuses 保持安全放行，`localize.js` 全量主进程补丁 **0 跳过**。
+
+### 2. Web UI 增量补全、侧栏位置后缀放行、PR #176 与 Issue #178 设置页性能大提速
+- **补齐侧栏位置后缀、顶栏内置标题与剩余原生 UI 词条**：在 `project-header-machine` 中按严格系统位置白名单放行 `· This computer -> · 本机`（项目名与自定义 SSH 主机名 100% 保持受保护），并在 `plugin-view-title-bar-title` / `mobile-plugin-view-title` 中仅放行内置 `Apps -> 应用` 使顶栏与左侧栏统一；同步补齐 `Hey there!`、`example:\n...`、`e.g. Api-Token`、`N item(s)`、云凭据剩余时长及技能上传失败等残余原生 UI 词条/模板。
+- **整合 PR #176（`@renayorha`）与 Issue #178 性能根治**：随 `v2.41.2` 一并交付 PR #176（侧栏相对时间、Markdown 表格弹窗与自动化文案及自定义名称保护）与 Issue #178（单周期 O(1) 21 位祖先位图剪枝、零 `querySelector`、`requestIdleCallback` 路由防抖，设置页增量切换由 `144.97 ms` 降至 **`5.88 ms` / 24.7x**）。
+
+### 3. macOS 免改包防误杀与可选原生一键中文启动器（PR #179 & PR #180 `@jchen0102`）
+- **汉化失败保留官方运行中会话（PR #179）**：重构 `src/macos-launch.js` 四态生命周期，当 `--launch-signed` 发生超时、注入异常或管道断连且官方进程仍存活时，不再发送 `SIGTERM`/`SIGKILL` 强杀用户会话，改为清晰提示以英文继续运行并彻底清理管道、监听器和定时器资源（同步修复 `child.once('error')` 与 `connectPipe.close()` 监听器残留）。
+- **可选 macOS 原生一键中文启动器 `Antigravity 中文版.app`（PR #180）**：新增零侵入可选目录 `macos-launcher/`（`./macos-launcher/build.sh --install` 构建），直接复用主仓 `src/` 词典与匿名管道引擎（零 TCP 端口、双校验 Google `EQHXZ8M8AV` `codesign` 与 `spctl`、`getpgid`/`ESRCH` 存活核验与 `terminate()` 优雅切换），不影响 Windows/Linux 与 `default.zip` 发版流程；新增 `tests/macos-native-launcher.test.js`。
+- **全量打包与验收**：词典更新至 **`6,742` 键（`0` 重复、`0` 大小写冲突）**，`coreWords` **`118` 词**，`DYNAMIC_RULES` **`808` 组（`724` 首词索引 + `84` 通配）**，官方 `zh-CN.json` 6,299 条中文 **0 误改**，瘦身规格 `app.asar.ready` 体积 **`10,060,730` 字节（`9.59 MiB`）**（`202/202` `dist/*.js` + `378/378` unpacked 对齐），全工程 **92/92 组 TDD 测试套件 100% ALL GREEN**。
+
+---
+
+<a id="v2411-2026-12-15"></a>
+## v2.41.1 (2026-12-15) — 全面适配官方 2.41.1 版本：内联交互组件与上传/白名单/云自动化全覆盖、Markdown 控件放行与用户内容护盾、官方 `enable-i18n` 无损共存、云端按需恢复与系统代理隧道（关闭 #171/#154/#160/#165，整合 PR #170 `@zzj2004`、PR #161 `@pingshengyanyuren-a11y`、PR #162、PR #159 `@Muzhen2000`、PR #158 `@renayorha`、精选 PR #169 `@Justin-Mai`）
+
+### 1. 官方 v2.41.1 主进程同步、Unpacked 精确对齐与 macOS 免改包加固（PR #170、Issue #165、Issue #171）
+- **逐文件同步官方 `v2.41.1` `app.asar`**：核验官方 `v2.41.1` 全部 `202` 个 `dist/` 模块（随本地与 SSH 语言服务迁移至 loopback HTTP/h2c，移除 `dist/actuator/pinnedLsCert.js`、`dist/actuator/testCerts.js`、`dist/certTrust.js` 3 个旧 TLS 证书模块，同步 44 个上游变更模块，`node_modules/` 987 文件零差异），`localize.js` 全量主进程补丁 **0 跳过**并新增 `dist/remote/remoteManager.js` 两条新断连详情汉化（`无法加载 ${label} (...)。` 与 `窗口意外停止 (${reason})。`）。
+- **修复 `chrome-devtools-mcp` 根目录解包遗漏（PR #170 `@zzj2004`）**：将 `localize.js` `packAsar()` 的 `--unpack-dir` 修正为 `**/chrome-devtools-mcp{,/**}`，使 `node_modules/chrome-devtools-mcp/LICENSE` 与 `package.json` 随目录一并保持 `unpacked: true`，与官方 `v2.41.1` `app.asar.unpacked` 实现 **378/378** 精确一致，并在 `tests/verify-ready-asar.js` 与 `tests/asar-version.test.js` 新增门禁校验。
+- **macOS 免改包模式 `--launch-signed` 加固（PR #159 `@Muzhen2000` + Issue #165）**：适配官方 `v2.40.0+` `WINDOW_ORIGIN` 改为 `http://127.0.0.1` 的协议变更；在 `src/macos-launch.js` 中加固 `probe?.result?.value` 安全读取、新增 `Page.loadEventFired` 注入重试闭环，并提供零新 CLI 参数的脱敏诊断开关 `ANTIGRAVITY_LAUNCH_DEBUG=1`（仅记录安全元信息，绝不输出 URL、令牌或页面标题）。
+
+### 2. Web UI v2.41.1 全量新增界面覆盖、PR #169 吸收与官方 `chrome.i18n` 单节点适配
+- **全面覆盖 v2.41.0 / v2.41.1 新增功能（+325 净增零重复静态词条、+43 组动态规则桶、+16 组 `aria-label` 专属动作规则）**：补齐手动刷新方案与配额（`Refresh plan and quota` 等）、概览浏览器入口与高风险浏览器操作、内联交互组件与 `Add to Chat` 划词引用、本地二进制/Office 文件 `Reveal in Finder` / `Show in File Explorer` / `Show in File Manager` 与 `Download <file>`、上传限额弹窗与 Google Drive（`@drive`）大文件引导、MCP 商店组织白名单提示与 `by Organization` / 作用域 `Approved` / `Blocked by Organization Policy` 徽章、云自动化凭据过期提醒、配置迁移（Claude Code/Codex/Cursor）与 Hooks 生命周期文案。
+- **精选吸收社区 PR #169（`@Justin-Mai`）与全量半译清零**：合入 `Enlarged media` / `Secondary action` 2 条静态词条、`No messages in last N steps, load older, showing X of Y` 前置防半译修复及全部 16 组动态规则（含 `Sign in to X` 对 `(optional)` 的保护与 `Couldn't import cookies` 域名点号兼容）；同步收紧 15 条碰撞规则彻底消灭 `Added plugins are available...` 等半中半英残片，全量 `en.json`（5,307 唯一字符串）实现 **0 半译、0 非幂等、0 `$` 损坏**。
+- **适配官方 `chrome.i18n.getMessage` 单节点折叠与 4 参媒体预览**：补齐上游因迁移 `chrome.i18n` 而由多 `TextNode` 折叠为单节点的动态模板（`Invited by @<handle>`、`You're in control — the agent has stopped. Finish in <app>...`、`Already turned on <feature>?`、`<N> of <M> tokens` / `<N> / <M> tokens (<P>%)`、`Review N comments` -> `审查 N 条评论`、`N available` -> `N 次可用`、`Open <APP> to review and allow this action.`、`Command:`、`Opened from <path>` 等），并扩展 `translateMediaAccessibility` 支持 4 参媒体预览 `, N more`。
+
+### 3. Markdown 内嵌控件精准放行、v2.41.1 用户内容护盾与官方 `enable-i18n` 无损共存
+- **`[data-markdown-root]` 内嵌官方控件精准放行**：确认内联交互组件 `agent-embed-iframe` / `artifact-dynamic-ui-iframe` / `cos-canvas-iframe` 为无 `allow-same-origin` 沙盒隔离（引擎绝不侵入组件内部），并通过有界 `translateMarkdownCarvedOutSubtrees` + 祖先阻断器精准放行内嵌在 Markdown 中的 8 类官方控件（`html-selection-add-to-chat`、`html-selection-comment`、`agent-embed-open-button`、`code-block-preview-toggle`、`markdown-table-menu`、`plugin-card-fallback` 及 `chat-credential-card-action`/`scope`），同时严格跳过相邻 AI 正文、`<pre>`/`<code>`、`markdown-code-block-preview` 与 `chat-credential-card-hosts`。
+- **v2.41.1 全新用户内容与动态名称护盾（`isProtectedV241UserContentSelf`）**：覆盖侧栏智能体悬浮卡标题/描述与话题行（`sidebar-agent-hover-card-*` / `sidebar-agent-thread-*` 及 `title`）、协调器卡片与选中智能体芯片、侧边提问/子智能体/运行组动态标题、本地无预览文件回退卡（`binary-file-no-preview` 等）裸文件名、MCP 商店标题（精准放行内嵌 `by Google` / `by Organization` 徽章）与自定义 MCP 服务器名/命令/外层 `title`、`permission-trigger-command` 的 `span.font-mono` 及父 `title`、`plugin-detail-footer-author`、自动化名、文档标题、Webview 下载名/弹窗正文、外链确认 URI、浏览器地址与 IME 预编辑、实时语音输入、凭据主机、LSP 悬浮文档、Frontmatter、提及芯片与 Feed 最新回复。
+- **官方 `enable-i18n`（`zh-CN.json`）共存压测与 8 项中文哨兵加固**：对官方 `v2.41.1` 内置 `zh-CN.json` 全部 `6,299` 条中文条目做全量实测——`translateString`（含占位替换 `"Settings"`）与 `translateAriaActionLabel` 均实现 **0 误改**，同时安全补全官方尚未译完的 **450/658** 条英文残留；并补齐 8 项官方中文哨兵（`文件路径面包屑导航`、`修改项目/工作区名称`、`按轮次`、`回溯到以下消息之前：`、`此计算机`/`这台电脑`、`新工作树`、`原始对话`、无句号设置搜索空态），确保未来官方开启 `enable-i18n` 时所有保护防线无缝延续。
+
+### 4. `--auto-restore --fetch-remote` 显式云端拉取闭环（PR #161 `@pingshengyanyuren-a11y`，Closes #154）
+- **离线默认不变，显式按需云端恢复**：保持 `node localize.js --auto-restore` 默认纯离线行为不变，新增 `--auto-restore --fetch-remote` 显式开关；本地无匹配版本时自动查询 GitHub Releases（继承代理隧道与 403/429 网页降级），按规范化版本号降序（`compareNormalizedVersionsDesc`）选取同页最高匹配补丁、校验 SHA-256 与二次版本核验并遵守 `writeLock`；未适配/离线/校验失败仍严格以退出码 `2` 拦截，绝不跨版本覆盖。
+
+### 5. 控制中心系统代理隧道、Markdown 更新说明、设置改搜与全仓 47 项排雷加固（Issue #160、PR #158 `@renayorha`、PR #162/#164/#166/#172/#173）
+- **零依赖系统代理与环境变量 HTTP `CONNECT` 隧道（Issue #160）**：新增 `src/proxy-https.js` 接入 `release-manager.js`，自动识别 `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`（遵守 `NO_PROXY`）与 Windows 注册表 / macOS `scutil --proxy` 系统代理，通过原生 `CONNECT` 隧道 + 端到端 `tls.connect({ rejectUnauthorized: true })` 严格保持证书校验与凭据隔离。
+- **控制中心 Markdown 更新说明、设置改搜与 24 小时制日程（PR #158 / PR #162）**：控制中心更新说明支持安全 Markdown 渲染并在页脚新增 GitHub 仓库入口；修复设置中文改搜按钮二次误译、多面板定位与残留清理；新增 `formatAutomationSchedule` 24 小时制全量日程中文化。
+- **全仓库四维 47 项深度 Bug 排雷与 CI 加固**：根治批处理离线回车崩溃、`/api/launch` 未捕获异常、混合斜杠 UNC 绕过、`utils.js` 重复注入、`ENOTDIR` 非法 `.app` 路径 500、代理中段取消、备份 TOCTOU/SemVer、DOM 剪枝/防误译/幂等及控制中心死锁竞态。
+- **全量打包与验收**：词典扩充至 **`6,737` 键（`0` 重复、`0` 大小写值冲突）**，`coreWords` **`118` 词**，`DYNAMIC_RULES` **`807` 组（`723` 首词索引 + `84` 通配）**，瘦身规格 `app.asar.ready` 体积 **`10,055,190` 字节（`9.59 MiB`）**（`202/202` `dist/*.js` + `378/378` unpacked 精确对齐），新增 `tests/ticket-75-v2411-features.test.js`、`tests/auto-restore-fetch-remote.test.js` 及 `tests/ticket-61-long-conversation-perf.test.js` 设置页切换预算与路由防抖回归，全工程 **91/91 组 TDD 测试套件 100% ALL GREEN**。
+
+### 6. v2.41.1 热修复补强：设置页切页卡顿根治与侧栏/表格/自动化补齐（PR #176 `@renayorha`、Fixes #178）
+- **根治设置（Settings）页切换标签卡顿/掉帧（Issue #178）**：定位并消除 `v2.41.1` 设置切页 `+102%` 性能回退的 4 大元凶——(1) 在单次同步扫描周期（`beginSyncPass` / `endSyncPass`）顶部引入 O(1) `syncPassSkipCache`、`syncPassAncCache`（自顶向下继承的 21 位祖先特征位图 `ancMask`）与 `syncPassNonComposerSelfCache` / `syncPassNonComposerTreeCache`，将 `shouldSkipNode`、`isNonComposerProtectedSelf` 与 `collectSafeLeafTextNodes` 的重复 $O(D^2)$ 爬树收敛为每节点至多一次 O(1) 判定；(2) 用按父节点记忆化的 `findDirectThinkingTriggerChild` 彻底替换高频 CSS 引擎调用 `querySelector(':scope > button[data-testid="thinking-collapsible-trigger"]')`（每次切换 `17,036` 次直接清零）；(3) 修复 `isProtectedV241UserContentSelf` 对自定义 MCP 服务器行与 `selected-agent-chip` 的类名/属性前置守卫及 `hasAttr` 假值穿透；(4) 为 `history.pushState` / `__agy_route_change__` / `focus` / `visibilitychange` 增加防抖与 `requestIdleCallback` 延迟调度，消除切页动画期间的同步全页扫描风暴。800 节点设置+侧栏切页基准实测：单次增量切换由 `144.97 ms` 降至 **`5.88 ms`（提速 `24.7x`）**，全量切换（panel + scan）由 `279.59 ms` 降至 **`14.96 ms`（提速 `18.7x`）**，`getAttribute` 下降 **97.1%**（`634,339 -> 18,243`），`closest` 下降 **99.7%**（`17,224 -> 51`），`querySelector` 清零（`17,036 -> 0`），`matches` 下降 **99.8%**（`236,907 -> 409`）。
+- **补齐 2.41.1 侧栏相对时间、Markdown 表格弹窗与自动化文案（PR #176 `@renayorha`）**：新增侧栏单段相对时间（`N secs/mins/hrs/days ago` 等）、Markdown 表格扩展弹窗标题（`Expanded table` / `Table`）与自动化/规则提示文案，同时严格保护自定义对话标题与 `composer-connector-row` 配置名不被误译。
+
+---
+
+<a id="v2400-2026-12-12"></a>
+## v2.40.0 (2026-12-12) — 全面适配官方 2.40.0 大版本：模式化模型选择器、工作区/本地 Chrome 实时浏览器、项目邀请、插件同步、排队拖拽与回退保护，整合核心性能重构与控制中心状态一致性升级（PR #139 `@Justin-Mai`、PR #153 `@liominsb`、精选吸收 PR #156 `@renayorha`）
+
+### 1. 官方 v2.40.0 主进程重构与模块全量适配
+- **逐文件审计官方 `v2.40.0` `app.asar`**：核验官方 `v2.40.0` 全部 `210` 个非 `node_modules` 文件（新增 3 个内部模块 `dist/actuator/rendererProxy.js`、`dist/certTrust.js`、`dist/desktopHost/finalScreenshots.js`，修改 69 个模块，`node_modules/` 零差异，Electron Fuses 保持允许安全补丁），全量纯 LF 同步至 `extracted/` 并实现主进程补丁 **0 跳过**。
+- **适配 4 处上游主进程拆分与接口变动**：
+  - 官方将自定义窗口控制按钮由 `dist/loadingOverlay.js` 抽离至独立模块 `dist/customWindowControls.js`（`WINDOW_CONTROL_LABELS`），`localize.js` 新增精准补丁并保留旧版 `loadingOverlay.js` 兼容分支；
+  - 适配 `dist/remote/disconnectedPage.js` 常量由 `BUTTON_LABELS` 更名为 `BODY_BUTTON_LABELS`（双版本兼容）；
+  - 适配 `dist/remote/remoteManager.js` 与 `dist/remote/sshArgs.js` 移除旧 `restartSheet` 延迟重启流程并新增 `SERVER_TOO_OLD` 远程服务端版本过旧报错汉化。
+
+### 2. Web UI v2.40.0 全量新增界面覆盖与多节点合句修复
+- **模式化模型选择器与备用配额重置**：补齐新版模式化模型选择器（`Mode`、`Choose model`、`Out of quota`、`Out of quota · resets in ...`、`About thinking effort`、`Low–High`、`<model> · High` 及全部模式/思考深度动态 `aria-label`），修复单数 `Redeemed ... Gemini 5-hour limit` 漏译，补齐 `N left` 与 `Banked resets vault`，严格保留 `Orchestrator` 原文。
+- **工作区/本地 Chrome 实时浏览器、项目邀请与组织策略**：补齐 `Local Chrome`、`Open in Workspace`、`Watch live`、`Browser is working`、`No active browser session`、嵌入受阻/慢加载横幅、桌面子智能体实时观看（`Starting/Started Computer Use, Watch live`）、`Cloud (cloning)` 运行位置状态、项目邀请弹窗（`project-invites-*` 全量计数/操作/状态文案）、托管远程智能体组织禁用横幅、插件跨桌面与远程会话同步提示、OAuth 完成页、ABFS 工作区、归档分区、语音听写报错、自动化搜索空态与重复 ID 校验、Gerrit 审阅与引用来源提示。
+- **多节点拆分与无障碍回归修复**：在 `tryCombinedSentenceTranslation` 中新增 2/3/4-TextNode 精准合句，彻底消除 `artifact-review-popup` 拆分成 `提交评论s` / `审查 3 评论s` 的残余复数 `s`，并补齐 `project-invites-list` 的 `Invited by @{user}`（锁定用户名节点）与拖拽上传 `Hold <kbd>Shift</kbd> to upload`；扩展 `translateMediaAccessibility` 支持轮播序号预览 `Open image/video preview N of M`，在 `translateAriaActionLabel` 中补齐标签页 `Mute/Unmute/Unpin` 与内置标签页角色无障碍名（不影响普通文本防误伤守卫）。
+- **精选吸收社区 PR #156（`@renayorha`）**：合入在 `v2.40.0` 中仍有效且未被动态规则覆盖的 30 条净新增词条、2 处既有译文纠偏（移除 AI 点数超限提示中不准确的「免费」、将 `Cut me off` 修正为「打断我说话」）及 2 项 `dom-translator.js` 隔离修复（无 `data-file-uri` 裸 `file-title-name` 保护与中文 Fork 前缀扩展），并保持全库术语口径一致。
+
+### 3. v2.40.0 全新 10 项用户内容与动态名称防误译护盾
+- 在 `isProtectedV240UserContentSelf` 与 `translateElementAttr` 中新增零 `.textContent` 热路径隔离，精准保护：`mobile-deployment-name`（部署环境名）、`model-selector-row-label-text`（模型基名，放行 `Default (Gemini Pro)`）与 `model-selector-custom-item`（自定义模型名）、`update-confirm-modal` 活跃对话标题列表、`project-invites-list` 项目名与执行身份（放行 `Admin`/`Member` 与操作按钮）、`rewind-request-step` 用户消息摘要与 `title` 属性（放行 `Rewind to before`）、`queued-message-drag-overlay` 与 `[data-queued-msg-id]` 排队消息正文（放行 `Empty message` / `N comments` 与操作栏）、`coordinators-show-item`（放行兜底 `Coordinator`）、`sidebar-agents-show-item` 智能体名/身份及外层 `title`（放行 `Non-admin` 徽章），以及 `sidebar-agent-row-*` 智能体名与纯名 `title`（仅译末尾 `(Disabled)` 后缀并放行共享图标与配置状态）。
+
+### 4. 核心性能深度优化与控制中心状态一致性重构（整合 PR #139 `@Justin-Mai`、PR #153 `@liominsb`）
+- **ASAR 流式局部指纹检测与批处理注入 I/O**：`asar-version.js` 导出 `readAsarHeader` / `resolveAsarEntry` 并在 `src/backup-utils.js` 统一实现 `isLocalizedAsar`（消除 3 处重复逻辑，按 ASAR 头部偏移精准读取局部切片并回退 256 KiB 滑动窗口）；`localize.js` 引入 `createBatchFilePatcher()` 将 250+ 次同步主进程读写聚合为「单文件至多一次读、一次写」。
+- **动态规则首词分桶、属性记忆化与词库去重**：重构 `src/dom-translator.js` 动态匹配管线，将 `DYNAMIC_RULES` 扩展并索引为 **`769` 条**（`DYNAMIC_PREFIX_BUCKETS` **`685` 条** + `DYNAMIC_WILDCARD_RULES` **`84` 条**双指针原序归并），配合 `translatedAttrs` `WeakMap` 与 `longMissCache`（256 槽位 FNV-1a-32），2,000 条未命中英文长文扫描提速 **`4.24x`**；清理 `coreWords` 与 `dictionary` 4 条同键同值冗余（`coreWords` 收敛为 **`118` 词**）。
+- **控制中心补丁/脚本更新解耦、增量日志轮询与 UI 状态机加固（PR #153）**：`/api/status` 借助 TOCTOU 安全有界 LRU `getAsarSha256Cached` 返回 `installedSha256` / `installedReleaseTag` / `installedCacheId`，`/api/check-release` 拆分 `patchHasUpdate` 与 `controlCenterHasUpdate` 并按 `baseClientVersion` 隔离跨版本补丁；新增 `DELETE /api/release-download`（同源 + CSRF + `409` 门禁）与 `?since=&gen=` 增量日志轮询（标签页隐藏暂停）；macOS `一键更新汉化.command` 版本不匹配时补充 `--launch-signed` 免改包指引。
+- **全量打包与验收**：词典扩充至 **`6,358` 键（`+132` 净增、`0` 重复、`0` 大小写值冲突）**，瘦身规格 `app.asar.ready` 体积 **`9,729,290` 字节（`9.28 MiB`）**，新增 `tests/ticket-74-v2400-features.test.js`，全工程 **88/88 组 TDD 测试套件 100% ALL GREEN**。
+
+---
+
+<a id="v2390-2026-12-08"></a>
+## v2.39.0 (2026-12-08) — 全面适配官方 2.39.0 大版本：会话派生、新版置顶侧栏、Settings Search 中文联想、个人 Gemini API 密钥、合并权限预设、5 小时滚动限流、全界面防误译与 Material 3 控制中心
+
+### 1. 官方 v2.39.0 主进程与二进制 Fuses 全量审计与适配
+- **Electron Fuses 校验与 `icon.ico` 外置打包对齐**：核验官方 `Antigravity.exe`（`Electron/44.9.1`）Fuse 开关保持允许安全补丁；同步全新 `v2.39.0` 原版 `app.asar`（新增 `dist/computer/fgStage.js` 与 `icon.ico`、`55` 个 `dist/` 模块变更）至 `extracted/`；更新 `localize.js` 的 `packAsar` 在存在 `icon.ico` 时自动附加 `--unpack icon.ico`，避免 184 KB 多分辨率图标被重复打进包内。
+- **修复 3 处主进程托盘锚点失效（兼容 v2.38.0 / v2.39.0）**：适配 `dist/tray.js` 抽离的 `formatRunningAgentsLabel(count)` 与新增的 `offset + position` 异步 WSL 菜单插入逻辑；适配 `dist/computer/desktopTrayController.js` 顶层操作更名（`Stop all desktop agents` -> `停止全部桌面智能体`）；扩展菜单与右键菜单映射补齐 `Fork`（派生）、`Snooze`（稍后提醒）、`Auto Pin`、`Word Wrap` 等 27 项原生菜单文案。
+
+### 2. DOM 翻译引擎 P0 回归修复、全界面防误译与 Settings Search 升级
+- **退役旧版侧栏拖拽坐标劫持**：官方 `v2.39.0` 已重写变高 `slotOffsets` 拖拽测量并引入 `Pinned` 工作区分区，移除旧版 `Element.prototype.getBoundingClientRect` 覆写彻底避免置顶与未置顶项目拖放错位。
+- **修复 5 处上游文案/结构变化回归**：修复 `context-usage-panel` 单节点 `N% used`（`42% 已使用`）与任意短窗口限额（`7d limit` / `24h limit`）；修复 API Key 重启提示由 `after restarting` 改为 `after relaunching`；扩展配额复合解析器完整支持 `5-hour usage limit` 单/双/三段组合；兼容 `Always isn't offered` 新增牛津逗号与单节点形态以及 `Open {app} to review and allow this action.` 新桌面审批文案。
+- **10 类文件目录名保护（PR #144 修复 Issue #140 `@liominsb`）+ v2.39.0 新防误译护盾**：整合 PR #144 全面保护文件树、目录视图、路径面包屑、文件标题、文件标签页、FastPick 文件项与终端 CWD；进一步扩展保护 `v2.39.0` 新增的 HTML 产物划词评论卡片（`comment-card-text` / `pill-comment-anchor-text`）、新版动态终端标签与底栏（`bottom-terminal-panel-row-*` / `.agy-aux-tab-title`）、自定义会话分组（`conversation-group-header`）、分支与工作树名称、`Forked from` 父对话标题、Diff `For Turn` 原始提问及远程搜索高亮摘要（零热路径 `.textContent` 拼接），同时精准放行 `project-header-offline`（` · 离线`）正常汉化。
+- **修复左上角菜单 `Check for Updates` 漏译与组合句兄弟节点防毒化**：收紧 `Version` 动态正则仅匹配合法版本号，并在 `tryCombinedSentenceTranslation` 锚点拼句阶段强制要求存在非空静态文本节点、拒绝 `menu`/`group`/`list` 集合容器与 `DIV`/`P`/`menuitem`/`presentation` 等块级/菜单项参与无缝拼接，彻底消除菜单分组及同类并排卡片堆栈将后续英文兄弟项写入 `translatedNodes` 导致永久跳过的问题。
+- **Settings Search 通用面包屑与中文联想一键改搜**：新增通用 `Screen › Section` 面包屑拆分翻译规则一次性补齐 15+ 组多词设置路径；兼容 `v2.39.0` 单节点 `settings-search-empty`，扩充 80+ 中文设置关键词映射并在空状态非破坏性挂载一键改搜英文胶囊。
+
+### 3. Web UI v2.39.0 全量词条与控制中心升级（整合 PR #136/#137/#143/#144）
+- **Wave 1–3 全量覆盖**：补齐会话派生（Conversation Forking）、新版侧栏与 `Customize Sidebar`、合并后的 `Request Review` 权限预设（`Run commands in sandbox; ask before sensitive operations.`）与细粒度插件审批、个人 Gemini API 密钥、5 小时滚动限流、预付 AI 点数耗尽与按量付费未启用横幅、`{tier} for {org}` 许可卡片与 Unified Plan Picker、远程桌面工具与实时浏览器串流、HTML 产物评论与自动换行、自动化运行状态与冲突提示、自定义 URL 远程 MCP、桌面控制视图（Computer Use）、PixelBots（`Agent emotes` / `Aurora` / `Ember` / `Ice`）、收件箱稍后提醒（Snooze）、Notebook 执行步骤及团队智能体话题路由全套静态词条与 `$`-安全线性动态规则。
+- **控制中心 Material 3 改版与质量门禁**：整合 PR #136/#137/#143（`@liominsb`），启用 Google Material 3 界面、GitHub API 限流降级通道、纯二态且始终跟随系统深浅色的主题切换，并将启动入口更名为 `打开汉化控制中心.bat`。词典扩充至 **`6,226` 键（`0` 重复、`0` 大小写冲突）**，`app.asar.ready` 体积 **`9,266,012` 字节（`8.84 MiB`）**，全工程 **87/87 组 TDD 回归测试 100% ALL GREEN**。
+
+---
+
+<a id="v23801-2026-12-06"></a>
+## v2.38.0.1 (2026-12-06) — 社区 PR 协同精修、上下文窗口「剩余」修正、MCP 搜索空态、引导页与会话无障碍标签全补齐
+
+### 1. 社区高密度 PR 协同整合（合并 PR #127/#128/#129/#134/#135 `@12cjn`、PR #130 `@yanhualengleng`、PR #132 `@angel12538` 及精选吸收 PR #133 `@renayorha`）
+- **扩展市场、账户数据与媒体无障碍标签补齐（PR #127 / PR #128 `@12cjn`）**：补齐 `v2.38.0` 扩展市场（Marketplace）插件卡片描述与精选分类按钮文案；补齐云端智能体账户数据页及媒体预览 `alt` / `aria-label` 无障碍标签，同时维持严格媒体元素隔离防护。
+- **一键可重复打包与离线分发链路加固（PR #129 `@12cjn` / PR #130 `@yanhualengleng`）**：新增 `scripts/build-ready.js`（绑定命令 `npm run build:ready`）支持贡献者一键复现重建两处 preload 与 `app.asar.ready`；保留历史模型原名不被词典误翻、补全 `default.zip` 离线上测试依赖文档，并修复 Windows 下 `resources` 目录路径大小写匹配问题。
+- **首次启动引导页、账户停用页与设置搜索引导补齐（PR #132 `@angel12538` / 精选吸收 PR #133 `@renayorha`）**：补全首次启动引导弹窗（Onboarding Dialog）与账户停用页漏译（新增 `tests/ticket-71-onboarding-copy-i18n.test.js`）；精选吸收设置搜索引导提示、权限预设选择器去重及 Windows 托盘 `在 Antigravity 中查看` 等 55 条零冲突词条（新增 `tests/settings-search-and-preset.test.js`，严格保留全部既有译文与媒体隔离防线）。
+- **MCP 搜索空状态与会话导航无障碍标签精准汉化（PR #134 / PR #135 `@12cjn`）**：精准翻译设置页与弹窗两处添加 MCP 服务器搜索空状态（`未找到与“...”匹配的 MCP 服务器。`），同步兼容单文本节点与三文本节点渲染并锁死原始搜索词不被词典误翻（即使输入 `Settings` 或 `Orchestrator`）；补译会话筛选激活计数（`排序并筛选对话（已启用 N 项）`）与对话内消息搜索框默认无障碍名（`搜索此对话中的消息`），严格保留自定义名称与英文模式名（新增 `tests/v238-mcp-search-empty.test.js` 与 `tests/v238-conversation-navigation-accessibility.test.js`）。
+
+### 2. 语境精准修正与术语口径定调（Issue #126）
+- **上下文窗口面板 `Free` 语境修正**：在 `[data-testid="context-usage-panel"]` 作用域内将 `Free` 精准译为 **「剩余」**（替代通用词典的「免费」），彻底消除上下文容量明细与付费套餐文案的语义歧义。
+- **`Orchestrator` 术语口径收敛（Issue #126）**：仅将设置项 `Orchestrator Model` 精准译为 **「编排器模型」**，全界面其余位置（含模式名、模型标签与状态条）继续保留原生英文 `Orchestrator`。
+
+### 3. 全链路验证与轻量打包规格
+- 词典扩充至 **`5,895` 键（`+89` 净增、`0` 重复、`0` 大小写值冲突）**；`CURRENT_VERSION` 严格保持 **`2.38.0`** 以无缝匹配官方 `v2.38.0` 客户端版本校验，`RELEASE_VERSION` 升级至 **`2.38.0.1`**；瘦身规格 `app.asar.ready` 体积为 **`8,971,096` 字节（`8.56 MiB`）**，全工程 **84/84 组 TDD 自动化测试套件与 Windows / Linux / macOS 三端 CI 100% ALL GREEN**。
+
+---
+
+<a id="v2380-2026-12-04"></a>
+## v2.38.0 (2026-12-04) — 全面适配官方 2.38.0 版本：Chrome Cookie 导入、Windows 原生 Computer Use 托盘与权限确认、Gemini API 密钥、备用配额重置与工作区信任
+
+### 1. 官方 v2.38.0 主进程差异全量核验与同步（精选吸收 PR #122 `@jigongke` 与 PR #123 `@Sierror0908`）
+- **逐文件审计官方 `app.asar` 架构演进**：比对官方 `v2.38.0` 原版 `app.asar` 全部 201 个 `dist/` 模块（新增 23 个文件：Chrome Cookie 导入链路 10 个模块 `chromeCookie*.js` / `chromePaths.js` / `chromeProfileGate.js` / `siteSuffixes.js` / `webviewCookieSites.js`，Windows 原生 Computer Use 驱动与应用分级授权/托盘控制 13 个模块 `computer/windowsComputerDriver.js` / `computerTray.js` / `desktopTrayController.js` / `appConsent.js` / `appPolicyHooks.js` / `appPolicyStore.js` / `appTiers.js` / `actuatorGrants.js` / `computerActuator/appAdmission.js` / `axDiff.js` / `parkedOps.js` / `desktopHost/agentCursor.js` / `appLock.js`；修改 42 个文件；`node_modules/` 零差异），全量同步至 `extracted/` 并核验 `localize.js` 全量 248 处主进程补丁/注入（含 `utils.js` 的 `plugin://` 子框架隔离钩子）0 跳过。
+- **Computer Use 原生托盘、默认托盘、编辑菜单与 WSL 提示汉化**：新增对 `dist/computer/computerTray.js`、`dist/computer/desktopTrayController.js`、`dist/main.js`、`dist/menu.js`、`dist/ipcHandlers.js` 与 `dist/wsl.js` 的幂等本地化补丁，将系统通知（`有智能体需要您确认` / `有智能体需要您授权`）、桌面控制托盘菜单（`停止全部智能体`、`在中心查看`、`拒绝并停止`、`停止`、`需要确认` / `需要授权` / `由您接管` / `正在处理` 及默认名 `智能体`）、`main.js` 默认托盘项（`没有智能体在运行` / `打开 <AppName>` / `退出`，吸收 PR #122）、`v2.38.0` `configureEditMenu` 剥离 `role` 后的 `Delete` / `Paste and Match Style` / `Paste And Match Style` 菜单项，以及 `Invalid WSL server version:` 错误提示全部汉化。
+- **版本门禁与官方瘦身规格重编**：将 `localize.js`（`CURRENT_VERSION` / `RELEASE_VERSION`）、`package.json`、`extracted/package.json`、`index.html` 与瘦身版 `app.asar.ready` 统一升级至 **`2.38.0`**；经纯 LF 归一化与 `--unpack-dir "**/chrome-devtools-mcp/**"` 打包，`app.asar.ready` 体积为 **`8,918,310` 字节（`8.51 MiB`）**，主进程全部 201 个 JS 模块 0 语法错误、补丁 0 跳过。
+
+### 2. Web UI v2.38.0 全量增量补齐（+338 条零重复静态词典、+81 组 `$`-安全线性动态规则、+19 组 React 多 TextNode 原位合句与 +7 组 `aria-label` 专属动作规则）
+- **Chrome Cookie 导入与统一站点访问权限**：完整覆盖 `Import from Chrome`、`Sites in Chrome`、`Select Chrome profile`、`Signed in in Chrome`、`Browser File Downloads`、`Allowed Domains`、`Chrome blocked cookie access while running`（含内联 `<code>chrome://inspect/#remote-debugging</code>` 锚点合句）、`Site Access` / `Approved Sites`、`Back to Browser / Cookies by Site / General`、共享权限列表页脚与嵌套 `<span><a>Google Chrome</a></span>` 提示，以及支持真实域名（如 `github.com`）与带点 Profile 名的全套导入/删除汇总、失败、重试动态规则和 3-TextNode 原位合句。
+- **Gemini API 密钥（BYOK）与 Banked Resets（备用配额重置）**：补齐 `API Keys`、`Gemini API Key`、`Manage API Key`、`API key saved.` / `API key reset.`、`Saved Gemini API key ending in <tail>`、`Using your Gemini API key` 与嵌套 `<span><a>your Google AI Studio key</a></span>` 副标题；补齐 `Banked Resets`（备用配额重置）、`Gemini 5h + 7d`、`Gemini <windows> limits` 线性泛化、`1 banked reset available` / `<N> available`、`Use 1 banked reset?`、确认弹窗多节点合句与横幅（含 3/4-TextNode 与 `<strong>` 插值）、`Use banked reset (<N> left)`、`Redeemed <label>! <limits> back to 100%.`、`· Expires <date> (<N>d left)`（含前缀组合版并修复历史 `· Expires` 规则潜在的 ReDoS 线性回溯隐患）、Google One 家庭方案管理员提示及配额结转警告。
+- **Computer Use 应用权限、身份校验与敏感操作确认**：完整覆盖 `Computer app access`、`Computer use: app permissions`、`Device Control and Data Access`、`Always allow <app> (still asks before deleting or sending)`、`Never allow <app>`、`Revoke all Always`、`Allow stays disabled until <host> verifies this app...`、`Couldn't verify this app with <host>...`（兼容带点应用名与主机名）、`Sensitive action confirmation`（含敏感操作回执键值行 2-TextNode 合句 `Action:/App:/Window:/Element:/Text to type:/Text to send:/To:/Site:`、5-TextNode `Open <app> to approve or take over.`、3/4-TextNode `Finish in <app>` 与 `Click again in <app>.`）、`Take control` / `Take over myself` / `You're in control`（统一敬称“由您接管中”）、`Deny & Stop`、`Stopped <N> agents · Always-allowed apps unchanged`、完整 `Waiting for approval to ...` 动作动词集、标签页暂停接管与两分钟自动交回提示。
+- **工作区信任（Restricted Mode）、远程技能上传、上下文窗口、语音通话反馈、隐私隐藏与节日彩蛋**：补齐 `This project is in Restricted Mode`、`Trust folders in <project>?`、`Trusted (inherited)` / `Trusted through <dirs>`、`Personal Agents` / `Team Agents`（同步将 `section-team-agents` 纳入侧边栏项目拖拽热修复排除集合，吸收 PR #123）、`Delete All <agents> Data?`（含 7-TextNode 弹窗正文与反误伤守卫）、`Upload all local (<N>)` / `<N> skills uploaded to Remote` / 重名替换（保护 `<strong>` 技能名不被误翻）与目录/文件校验报错、`Context window <N>% full`（含 2-TextNode 百分比与 5-TextNode Token 计数）、MCP App 视图加载报错合句、设置搜索空态 `No settings match`、语音通话好/差评标签（修正 `Clear answers -> 回答清晰`）与听写报错、`/feedback` 提示、`Hide name and email` 隐私选项与 `Seasonal touches`（节日氛围特效 / 隐藏飘雪）；所有动态规则配合 `padCjk` 中英文/全角标点边界排版、词典回退防回归与反误伤负向守卫。
+- **前置排雷、发布脚本修复与社区协同整合**：包含先前合入的 PR #115（macOS 官方签名直连 CDP 模式 `--launch-signed`）、Issue #116 术语与省略号全库收口（`Worktree -> 工作树`、`Turn -> 轮次`、`Monokai（暗黑高彩）`、全库省略号 100% 一致）、全仓 P0/P1/P2 深度排雷与 18 条 `O(N^2)` 前缀回溯正则线性化优化、三平台 GitHub Actions CI 全绿守护，并修复 `release-assets/generate-release-assets.js` 提取发布说明尾部残留 `<a id=...>` 锚点及 `default.zip` 中 `LICENSE` 换行符归一化。
+
+### 3. 全链路验证
+- 词典扩充至 **`5,806` 键 `0` 重复、`0` 大小写值冲突**，纯数据语料库升级至 **`5,806` 静态词条 + `58` 条 ICU 模板**；新增专项回归套件 `tests/ticket-70-v2380-features.test.js`（287 项断言，涵盖 semver 校验、真实域名、内联 `<code>` / 多 TextNode / 嵌套链接模拟 DOM、`aria-label`、反误伤与 ReDoS 计时门禁），全工程 **79/79 组 TDD 自动化测试套件 100% ALL GREEN**。
+
+---
+
+<a id="v2370-2026-12-01"></a>
+## v2.37.0 (2026-12-01) — 全面适配官方 2.37.0 版本：MCP App 视图与自定义窗口按钮同步、模型套餐提示（Issue #110）、远程自动化对话卡片与会话互动汉化
+
+### 1. 官方 v2.37.0 主进程差异全量核验与同步
+- **逐文件审计官方 `app.asar` 架构演进**：比对官方 `v2.37.0` 原版 `app.asar` 全部 182 个非 `node_modules` 文件（新增 2 个文件：`dist/mcpAppViews.js`、`dist/mcpAppViewPreload.js`；修改 11 个文件：`dist/constants.js`、`dist/customScheme.js`、`dist/customWindowControls.js`、`dist/ipcHandlers.js`、`dist/loadingOverlay.js`、`dist/main.js`、`dist/mendelFlagSync.js`、`dist/preload.js`、`dist/utils.js`、`dist/__mocks__/electron.js`、`package.json`；`node_modules/` 零差异），完整镜像同步至 `extracted/` 并保留 `agy-mcp-app://` 沙箱隔离边界（`utils.js` 的 `plugin://` 子框架汉化钩子精准隔离，绝不触碰 MCP App 视图）。
+- **启动加载遮罩自定义窗口按钮汉化**：适配 `v2.37.0` 在 `dist/loadingOverlay.js` 中新增的 Windows/Linux 自定义标题栏窗口按钮，将 `LABELS` 的悬停提示与无障碍标签（`Minimize` / `Maximize` / `Close`）精准汉化为「最小化 / 最大化 / 关闭」，同时严格保持内部路由枚举 `ACTIONS` 原样不变。
+- **版本门禁与官方瘦身规格重编**：将 `localize.js`（`CURRENT_VERSION` / `RELEASE_VERSION`）、`package.json`、`extracted/package.json`、`index.html` 与瘦身版 `app.asar.ready` 统一升级至 **`2.37.0`**；经纯 LF 归一化与 `--unpack-dir "**/chrome-devtools-mcp/**"` 打包，`app.asar.ready` 体积为 **`8,199,498` 字节（`7.82 MiB`）**，主进程全部 178 个 JS 模块 0 语法错误、补丁 0 跳过。
+
+### 2. Web UI v2.37.0 增量与 Issue #110 全覆盖（+46 条零重复静态词典、+16 组 `$`-安全动态规则与 `aria-label` 专属动作规则）
+- **模型选择器套餐锁定与升级引导（修复 Issue #110，感谢 `@wpp8055-source`）**：完整覆盖 `v2.37.0` 新增 `model-selector-plan-locked-group` 面板与服务端下发的套餐徽章/说明，包含 `Paid Pro`（付费版 Pro）、`Paid Ultra`（付费版 Ultra）、`Upgrade for access`（升级以获取访问权限）、`Not available on your plan`、`Starter Quota`、`Higher limits on AI Pro/Ultra`、`Start paid Pro for Argon & Neon`、`Upgrade to AI Pro/Ultra`、`Upgrade to Google AI Pro/Ultra`、`Upgrade for highest rate limits`、`View plans`、无障碍 `(opens in your browser)`，以及针对 `Available on (paid )?<plans> plan(s).`（含 `or`/牛津逗号及可选 `Not included with your current plan.` 尾句）的通用动态规则。
+- **远程自动化对话配置卡片与编辑入口**：汉化 `Set up or change a remote automation in chat`、`Describe what should run and when — the agent will ask any follow-up questions and configure the schedule for you.`、`Set up in chat`、`Edit in chat` 及动态无障碍标签 `Edit <name> in chat`。
+- **会话表情回应详情、线程链接与消息引用**：新增 `People`（@提及成员分组）、`Quoted message`、`Copy/Copied/Thread link copied`、`Remove your reaction`（修正此前被分词器错拼为“移除 your 回应”的问题）、`Thumbs up / Thumbs down`、`1 person` / `1 other`（修正此前被拼为“1 其他”的问题），并补齐 `React with <emoji>`（严格限定表情字符，绝不误伤 `React with TypeScript/Vite`）、`<N> people`、`<N> others`、`and <N> other(s)`、`<names> and <N> other(s)`（排除文件名/路径/报错）及其在 `reacted with` 多人汇总标签中的联动动态翻译。
+- **通用提供商链接标题错误、插件主题、登录提示与沙盒/光标状态**：适配 `v2.37.0` 从写死 Google Drive 泛化而来的 `${provider} link` 标题加载/权限/超时报错全套静态与动态规则；补齐 `Sign-in is currently unavailable.`、`Retry loading sign-in for <name>`、`Add & apply` / `Enable & apply`、`Adding...` / `Enabling...`、`Unnamed Theme`、`aria-label` 专属插件/主题动作标签、沙盒预览报错与远程协作光标状态（`<name> · <intent> · waiting for the pointer`）。
+- **DOM 属性安全加固（全链路自查顺手修复 2 处底层交互隐患）**：彻底移除非 `<input>` 元素的 HTML `value` 属性翻译，避免原生 `<select><option value="...">`（如工作区筛选 `value="all"`、MCP 枚举下拉表单）的底层枚举值被改写；同时对紧邻 `<input>` 的权限规则内联编辑取消按钮保留原始 `aria-label="Cancel"`，避免 `onBlur` 误把取消操作当作失焦保存。
+
+### 3. 全链路验证
+- 词典扩充至 **`5,409` 键 `0` 重复、`0` 大小写值冲突**；新增专项回归套件 `tests/ticket-67-v2370-features.test.js`，全工程 **74/74 组 TDD 自动化测试套件 100% ALL GREEN**。
+
+---
+
+<a id="v23601-2026-11-30"></a>
+## v2.36.0.1 (2026-11-30) — 术语全库统一、v2.36.0 额度耗尽新句式、Swarm 侧栏深度补全与纯 MIT 语料导出
+
+### 1. 社区 PR 协同整合与术语全库统一（PR #101 `@Speechlessmanbilibili`、PR #102/#103 `@yangx378`、PR #107 `@Justin-Mai`）
+- **语音通话摘要误译修正与全库术语统一（PR #101，Ticket-64）**：修正 `Summarizing call…` 语音通话摘要误译为“正在总结通话内容…”，并全库统一 **Artifacts → 产物**、**Account → 账户**（含主进程 `remoteManager.js` 组织登录弹窗）、**Sandbox → 沙盒**、**Google DeepMind** 品牌名及中文弯引号规范，新增词典级防回退回归守卫。
+- **v2.36.0 模型页额度耗尽新句式与旧限额逗号精修（PR #107 / Issue #104 / Issue #106）**：补齐 `You have hit your <type> limit, it refreshes in <duration>.`（含 `If on a supported paid plan, you can use AI credits in the interim or upgrade to a higher tier.`）、`the 5-hour limit does not currently apply.` 及独立 `Your <type> limit will fully refresh in <duration>.` 动态规则；修复 `< 1 minute` 空格排版与旧规则 `You have used some of your ... limit` 遇英文逗号及多单位时长时的逗号残留。
+- **精选实机 UI 词条补充与 Turbo 权限档位译法统一（PR #102 / PR #103，Ticket-65）**：对照 `v2.36.0` 官方前端源码精选吸收 **41 条**实机验证净新增 UI 词条（附件大小超限、插件/Diff/凭据错误、`Virtual File Viewer`、`Directory Viewer`、`Reveal in Finder`、`Appears larger on mobile` 等）；修复 `Connecting to language server...` 被通用正则截胡导致夹生的问题；结合现有 `Full Machine`（完整本机访问）档位区分度，将高风险权限档位 `Turbo / Turbo mode` 全链路统一为 **「无限制 / 无限制模式」**（同步更新词典、权限预设选择器正则与历史测试）。
+
+### 2. Swarm 多智能体侧栏深度汉化对齐（Ticket-53 扩展至 370 项断言）
+- **未读分割线与标题防误翻加固**：修复 Swarm 未读分割线 `New` 落入 `lowerDictionary` 误翻为“新建”的问题（现精准译为 **“新消息”**）；将 `.swarm-title` 与 `.sys-text` 纳入 `SWARM_PROTECTED_CLASSES` 防止用户自定义 Swarm 标题（如 `Review` / `Build`）被误翻，同时保留默认占位 `Untitled swarm → 未命名 Swarm`。
+- **分页、筛选、回放计数与旁白提示全量补齐**：新增 **+36 条**静态词条及多组动态规则，覆盖 `Show N earlier posts...`、`Showing latest N of M posts`、`Filters (active)`、`Clear filters`、`To no one`、`To @all`、`not on roster`、`watching`、`system:`（修正为“系统：”）、`Last change:`、单数字/完整回放计数 `N of M · #K at ...` 与旁白异常提示。
+
+### 3. 官方上游协作纯 MIT 语料导出脚本（Ticket-66）
+- 新增零依赖导出脚本 `scripts/export-i18n-corpus.js`（绑定命令 `npm run export:i18n`，输出至已 gitignore 的 `dist/i18n-corpus/`），一键生成零注入代码、零二进制的纯语言资产 6 件套：`zh-CN.json`（5,363 条排序精确词条）、`zh-CN.icu.json`（48 组标准 ICU MessageFormat 动态模板）、`GLOSSARY.md`（中英术语规范表）、`manifest.json`（含 SHA-256 与版本元数据）、`README.md` 与 `LICENSE`（MIT），便于社区共享与上游官方对接。
+
+### 4. 全链路验证与轻量打包规格
+- 词典扩充至 **`5,363` 键 `0` 重复、`0` 大小写值冲突**；`CURRENT_VERSION` 严格保持 **`2.36.0`** 以无缝匹配官方 `v2.36.0` 客户端版本校验，`RELEASE_VERSION` 升级至 **`2.36.0.1`**；重编瘦身 `app.asar.ready` 体积为 **`8,159,055` 字节（`7.78 MiB`）**，全工程 **73/73 组 TDD 自动化测试套件 100% ALL GREEN**。
+
+---
+
+<a id="v2360-2026-11-28"></a>
+## v2.36.0 (2026-11-28) — 全面适配官方 2.36.0 版本：Git Worktree 对话派生、环境变量与网络密钥管理、Feed 动态流与会话线程/FYI 汉化
+
+### 1. 官方 v2.36.0 差异核验与版本基线对齐（整合 PR #96 `@Justin-Mai`、精选吸收 PR #98 `@mojingjing-git`，并囊括自 v2.35.2 以来的 PR #92 `@Jzhiyshen`、PR #93/#94 `@omsd512-W`）
+- **主进程 (`app.asar`) 与内嵌前端逐文件比对**：对比官方 `v2.36.0` 原版 `app.asar` 全部 180 个非 `node_modules` 文件，确认仅 `package.json` 版本号更新为 `2.36.0`（`0` 新增/删除/逻辑变更），`localize.js` 全量主进程补丁点实现 `0` 跳过 100% 命中；提取 `language_server.exe`（`CL: 1029995663`）内嵌前端 `main.js`（由 `12,798,822` 字节增至 **`13,177,377` 字节**），全量审计并定位新增及遗漏界面文案。
+- **版本门禁与官方瘦身规格重编**：将 `localize.js`（`CURRENT_VERSION` / `RELEASE_VERSION`）、`package.json`、`extracted/package.json`、`index.html` 与轻量 `app.asar.ready` 同步升级至 **`2.36.0`**；经 LF 归一化与 `--unpack-dir "**/chrome-devtools-mcp/**"` 规范重编，`app.asar.ready` 体积为 **`8,122,187` 字节（`7.75 MiB`）**，保障 `--auto-restore` 与无 Node.js 离线模式对 `v2.36.0` 客户端的精准放行。
+
+### 2. Web UI v2.36.0 全量新增特性与扫漏汉化（+328 条零重复静态词典、+66 组 `$`-安全动态规则、6 组 React 多节点原位合句）
+- **Git Worktree 对话派生**：补齐 `Fork in Current Folder`、`Fork in New Git Worktree`、工作树创建进度条、回退提示、以及 `Work locally on ...` / `Work in ...`（收紧常规英文句防误伤守卫）/ `Checked out in ...` 等动态状态规则。
+- **环境变量与网络密钥管理 (`.env` / Secrets / 表单校验 / 插件密钥)**：完整汉化 `.env` 单行粘贴与解析、类型下拉选项（`Network Secret` 统一译为“网络密钥”/`Environment Variable`）、凭证增删替换与作用域选择（`Global (all projects)` / `Project: <name>`）、系统保留变量名/冲突及全量表单必填与格式校验提示、以及插件配置密钥表单（Arize AX / Dynatrace / Meshy / `Configure <Plugin>` 标题）。
+- **动态 Feed 信息流与后台状态**：补齐 `Feeds`、`Filter feed`、`Approve & proceed`、`Approve & run`、`Back to split view`、`Expand full view`、`Full screen`、`Hide from Sidebar`、`Subagent worker`、`Run error`、`Unread message`、`View plan`、`<N> needing your input`、`<N> tasks running`、`<N> agent(s) are working quietly in the background...`，以及 `Show all (N)`、`Show all (N hidden)`、`Reset (N cleared)` 与 `Restore N cleared` 四组 React 三节点原位合句。
+- **会话线程、表情回应 (Reactions)、静默 FYI 与消息搜索**：覆盖 `Reply in Thread`、`Add reaction`、`FYI` 徽章说明、动态反应数量/移除提示、链接复制与预览开关、`<N+?> match(es)` 动态匹配计数、`No messages matching “q” ...` React 四节点与 `Searching <N> loaded message(s) — older history available` React 六节点原位合句（叠加 `processBatchTranslation` `characterData` 父容器合句通道，彻底杜绝 React 原位切换单复数/尾段时出现“消息消息”叠词），并收紧 `Thread/Topic <id>` ID 形态守卫防止误伤 `Thread safety` 等普通英文词组。
+- **组织预付钱包、项目管理与 Google Cloud 许可证选择**：补齐 `Organization prepaid wallet is empty` 余额耗尽阻断通知、`Billing model`、`Available licenses`、`Auto-assignment not configured`、`Non-admin`、项目/工作区重名与保存/创建/删除/取消归档及文件夹解析错误动态规则。
+- **Remote Control、浏览器动作与高频遗漏 UI**：补齐 `Get started with Remote Control`、全量官方 Unicode `…` 省略号文案（`Loading Remote Control QR code…`、`Filter agents…`、`Searching messages…`、`Resuming environment…`、`Waiting for you to finish signing in…` 等）、`Failed to load instances:`、`Remove <host> from Recent`、Hooks 删除确认、Sidecar 启停/删除与不可信警告、终端企业密码警示、远程端口预览提示、GitHub Token 保存/校验失败、自动化任务凭据过期提示、播放器 `2x playback speed` / 快捷键提示、评论草稿胶囊、Diff 查找开关、Notebook 提示及标注框无障碍标签。
+- **性能与保护加固基线继承**：包含 PR #92 长对话零回流（Zero-Reflow）与 `injectOrUpdate` 尾标记保护、PR #93/#94 项目选择器跳过与 `.google-symbols` 图标连字全局免疫。
+
+### 3. 全链路验证与测试门禁
+- 词典扩充至 **`5,282` 键 `0` 重复、`0` 大小写值冲突**；新增 `tests/ticket-63-v2360-features.test.js`（含 280 项断言与 WHATWG 规范 `MutationObserver` `characterData` 防死循环回归测试）并注册至 `tests/run-all-tests.js`，同步校验 `app.asar.ready` 预编包与增量注入语法；全工程 **70/70 组 TDD 自动化测试套件 100% ALL GREEN**。
+
+---
+
+<a id="v2352-2026-11-26"></a>
 ## v2.35.2 (2026-11-26) — 同步适配官方 2.35.2 版本：模型运行中切换提示、导航/操作报错动态规则与智能体错误卡片组合句修复
 
 ### 1. 官方 v2.35.2 差异核验与版本基线对齐（整合 PR #90 `@Justin-Mai`）
@@ -20,6 +238,7 @@
 
 ---
 
+<a id="v2351-2026-11-25"></a>
 ## v2.35.1 (2026-11-25) — 同步适配官方 2.35.1 版本、根治 AI 正文与行内代码误译（Issue #80）及全量补齐反馈/Hooks/引导/查看器/Git/调度动态文案
 
 ### 1. 官方 v2.35.1 差异核验与版本基线对齐（整合 PR #82 `@Justin-Mai`，同步致谢 PR #83 `@wyun100`）
@@ -41,6 +260,7 @@
 
 ---
 
+<a id="v2350-2026-11-24"></a>
 ## v2.35.0 (2026-11-24) — 全面适配官方 2.35.0 版本：收件箱模式与自动解决、插件权限管理页、语音听写多语言选择器、侧边提问继续新对话、引导与 WIF/授权码登录流及远程智能体升级
 
 ### 1. 官方 v2.35.0 主进程架构同步与全量补丁验收
@@ -69,6 +289,7 @@
 
 ---
 
+<a id="v23401-2026-11-23"></a>
 ## v2.34.0.1 (2026-11-23) — Swarm 多智能体面板与 `plugin://` 子框架汉化、左侧项目名保护收窄、高频 UI 补漏及原生右键菜单全量升级
 
 ### 1. Swarm 多智能体协作面板与 `plugin://` 子框架注入（Ticket-53）

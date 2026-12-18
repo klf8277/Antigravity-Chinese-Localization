@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 
@@ -27,7 +28,10 @@ const tests = [
   'ticket-20-v2230-features.test.js',
   'ticket-21-v2231-features.test.js',
   'ticket-22-auto-restore-on-update.test.js',
+  'auto-restore-fetch-remote.test.js',
   'macos-auto-restore-launcher.test.js',
+  'macos-signed-launch.test.js',
+  'macos-native-launcher.test.js',
   'ticket-23-v2240-features.test.js',
   'ticket-24-v2250-features.test.js',
   'ticket-25-v2260-features.test.js',
@@ -68,12 +72,32 @@ const tests = [
   'ticket-60-v2352-features.test.js',
   'ticket-61-long-conversation-perf.test.js',
   'ticket-62-project-ssh-selector-copy.test.js',
+  'ticket-63-v2360-features.test.js',
+  'ticket-64-terminology-and-copy-fixes.test.js',
+  'ticket-65-pr102-103-107-audit.test.js',
+  'ticket-66-i18n-corpus-export.test.js',
+  'ticket-67-v2370-features.test.js',
+  'ticket-68-glossary-alignment.test.js',
+  'ticket-69-comprehensive-bug-hunt-fixes.test.js',
+  'ticket-70-v2380-features.test.js',
+  'v238-account-media-accessibility.test.js',
+  'v238-conversation-navigation-accessibility.test.js',
+  'ticket-71-onboarding-copy-i18n.test.js',
+  'settings-search-and-preset.test.js',
+  'v238-mcp-search-empty.test.js',
+  'ticket-72-file-picker-directory-name-skip.test.js',
+  'ticket-73-v2390-features.test.js',
+  'ticket-74-v2400-features.test.js',
+  'ticket-75-v2411-features.test.js',
   'check-injection-syntax.js',
   'verify-ready-asar.js',
+  'lf-line-endings.test.js',
   'asar-version.test.js',
   'process-check.test.js',
   'package-installer.test.js',
+  'proxy-https.test.js',
   'release-manager.test.js',
+  'control-center-ui.test.js',
 ];
 
 console.log(`================ 全套 TDD 回归测试套件 (${tests.length} 组) ================\n`);
@@ -90,9 +114,13 @@ if (unregistered.length > 0) {
   process.exit(1);
 }
 
-// 清洗宿主环境污染的 NODE_TLS_REJECT_UNAUTHORIZED，确保子测试在标准 TLS 校验环境下运行
+// 清洗宿主环境污染的 NODE_TLS_REJECT_UNAUTHORIZED（Windows 下大小写不敏感），确保子测试在标准 TLS 校验环境下运行
 const cleanEnv = { ...process.env };
-delete cleanEnv.NODE_TLS_REJECT_UNAUTHORIZED;
+for (const key of Object.keys(cleanEnv)) {
+  if (key.toLowerCase() === 'node_tls_reject_unauthorized') {
+    delete cleanEnv[key];
+  }
+}
 
 function runSingleSuite(testFile) {
   return new Promise((resolve) => {
@@ -108,30 +136,49 @@ function runSingleSuite(testFile) {
     });
     let stdout = '';
     let stderr = '';
+    let timedOut = false;
+    let settled = false;
+    let killTimer = null;
+    const suiteTimeoutMs = process.platform === 'win32' && process.env.CI ? 180000 : 120000;
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
     const timer = setTimeout(() => {
-      child.kill();
-      stderr += '\n[TIMEOUT] 测试执行超过 60 秒超时中止';
-    }, 60000);
-    child.stdout.on('data', (d) => { stdout += d.toString('utf-8'); });
-    child.stderr.on('data', (d) => { stderr += d.toString('utf-8'); });
-    child.on('close', (code) => {
+      timedOut = true;
+      stderr += `\n[TIMEOUT] 测试执行超过 ${suiteTimeoutMs / 1000} 秒超时中止`;
+      try { child.kill('SIGTERM'); } catch (_) {}
+      killTimer = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch (_) {}
+      }, 5000);
+      if (typeof killTimer.unref === 'function') killTimer.unref();
+    }, suiteTimeoutMs);
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
-      resolve({
+      if (killTimer) clearTimeout(killTimer);
+      resolve(result);
+    };
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('close', (code, signal) => {
+      finish({
         testFile,
-        ok: code === 0,
-        code,
+        ok: !timedOut && code === 0,
+        code: timedOut ? -2 : (code !== null ? code : signal),
         output: (stdout + (stderr ? `\n${stderr}` : '')).trim(),
       });
     });
     child.on('error', (err) => {
-      clearTimeout(timer);
-      resolve({ testFile, ok: false, code: -1, output: err.message });
+      finish({ testFile, ok: false, code: -1, output: err.message });
     });
   });
 }
 
 (async () => {
-  const CONCURRENCY = 6;
+  const cpuCount = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+  const CONCURRENCY = process.env.CI
+    ? (process.platform === 'win32' ? 2 : Math.min(4, Math.max(2, cpuCount)))
+    : 6;
   const results = new Array(tests.length);
   let cursor = 0;
 

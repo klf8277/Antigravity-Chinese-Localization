@@ -4,10 +4,13 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
+const { readAsarPackageVersion } = require('../asar-version');
 
 const ITEMS_TO_ZIP = [
   'app.asar.ready',
   'src',
+  'scripts',
+  '.gitattributes',
   'package.json',
   'index.html',
   'localize.js',
@@ -19,9 +22,12 @@ const ITEMS_TO_ZIP = [
   'release-assets/generate-release-assets.js',
   'release-assets/update-release-body.js',
   'tests',
+  'docs/architecture.md',
+  'docs/architecture.en.md',
+  '.github/workflows/ci.yml',
   '一键更新汉化.bat',
   '一键更新汉化.command',
-  '双击运行汉化.bat',
+  '打开汉化控制中心.bat',
   '运行汉化.sh',
   'README.md',
   'README.en.md',
@@ -31,13 +37,10 @@ const ITEMS_TO_ZIP = [
 ];
 
 const OPTIONAL_ITEMS = new Set([
-  'src',
   'tests',
-  'auto-restore.js',
-  'asar-version.js',
-  'process-check.js',
-  'package-installer.js',
-  'release-manager.js',
+  'docs/architecture.md',
+  'docs/architecture.en.md',
+  '.github/workflows/ci.yml',
   'README.en.md',
   'CHANGELOG.en.md'
 ]);
@@ -61,7 +64,7 @@ def add_file(zf, full_path, arcname):
     arc_norm = arcname.replace("\\\\", "/").lstrip("/")
     st = os.stat(full_path)
     mtime = max(int(st.st_mtime), 315561600)
-    dt = time.localtime(mtime)[:6]
+    dt = time.gmtime(mtime)[:6]
 
     with open(full_path, "rb") as f:
         data = f.read()
@@ -69,12 +72,27 @@ def add_file(zf, full_path, arcname):
     lower = arc_norm.lower()
     is_exec_shell = lower.endswith(".sh") or lower.endswith(".command")
     is_win_batch = lower.endswith(".bat") or lower.endswith(".cmd")
+    is_lf_text = (
+        lower.endswith(".js")
+        or lower.endswith(".json")
+        or lower.endswith(".md")
+        or lower.endswith(".html")
+        or lower.endswith(".yml")
+        or lower.endswith(".yaml")
+        or lower == ".gitattributes"
+        or lower.endswith("/.gitattributes")
+        or lower == "license"
+        or lower.endswith("/license")
+    )
 
     if is_exec_shell:
         data = data.replace(b"\\r\\n", b"\\n").replace(b"\\r", b"\\n")
         mode = 0o100755
     elif is_win_batch:
         data = data.replace(b"\\r\\n", b"\\n").replace(b"\\r", b"\\n").replace(b"\\n", b"\\r\\n")
+        mode = 0o100644
+    elif is_lf_text:
+        data = data.replace(b"\\r\\n", b"\\n").replace(b"\\r", b"\\n")
         mode = 0o100644
     else:
         mode = 0o100644
@@ -116,7 +134,7 @@ with zipfile.ZipFile(zip_dest, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                     add_file(zf, fp, rel)
                     count += 1
 
-print(json.dumps({"packedFiles": count, "skipped": skipped}, ensure_ascii=False))
+print(json.dumps({"packedFiles": count, "skipped": skipped}, ensure_ascii=True))
 `;
 
 function normalizeVersion(ver) {
@@ -230,6 +248,7 @@ function extractChangelogSection(changelogText, targetVersion) {
   const sections = matches.map((m, idx) => {
     const endIndex = idx + 1 < matches.length ? matches[idx + 1].startIndex : normalized.length;
     let body = normalized.slice(m.bodyStartIndex, endIndex);
+    body = body.replace(/(?:\n\s*<a\s+id="[^"]+"><\/a>\s*)+$/gi, '');
     body = body.replace(/\n---\s*$/g, '').trim();
     const subtitle = m.rawHeadingSuffix
       .replace(/^\([^)]*\)\s*/, '')
@@ -262,6 +281,7 @@ function buildReleaseZip({ rootDir, zipDest, items = ITEMS_TO_ZIP, optionalItems
   const stdout = execFileSync(pythonCmd, ['-c', PYTHON_ZIP_BUILDER, payload], {
     cwd: rootDir,
     encoding: 'utf-8',
+    env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
     timeout: 120000
   });
   const lastLine = stdout.trim().split(/\r?\n/).pop() || '{}';
@@ -303,7 +323,8 @@ ${extracted.body}
 
 - **Windows 一键恢复 / 安装（含无 Node.js 离线还原）**：解压 \`default.zip\`（或将 \`app.asar.ready\` 与 \`一键更新汉化.bat\` 放在同一目录），双击运行 \`一键更新汉化.bat\`（若已汉化且未安装 Node.js，可按提示输入 \`R\` 离线安全还原官方英文版）。
 - **macOS 一键恢复 / 安装**：替换 \`app.asar\` 会使 Google 原始代码签名失效，即使版本匹配也可能提示“已损坏”。需要保留官方签名时，请保留原版。了解影响后，可解压 \`default.zip\` 并运行 \`一键更新汉化.command\`（需要 Node.js 18.18.0 或更高版本）。若替换后无法启动，如需恢复官方签名请用 Google 官方完整安装包覆盖安装；若知情并仍希望本地启动汉化版，可尝试在终端执行 \`xattr -cr "/Applications/Antigravity.app" && codesign --force --deep --sign - "/Applications/Antigravity.app"\`（本地重签无法恢复官方签名且可能重置 TCC 权限）。
-- **可视化控制中心**：双击运行 \`双击运行汉化.bat\`（Windows）或执行 \`./运行汉化.sh\`（macOS / Linux），在浏览器 \`http://127.0.0.1:3388\` 中管理汉化与版本更新。
+- **macOS 可选中文启动**：若需保留 Google 官方签名，解压 \`default.zip\` 后运行 \`node localize.js --launch-signed\`（需 Node.js 18.18.0 或更高版本）。此模式翻译窗口和插件侧栏，使用时请保持启动窗口打开。
+- **可视化控制中心**：双击运行 \`打开汉化控制中心.bat\`（原「双击运行汉化.bat」，Windows）或执行 \`./运行汉化.sh\`（macOS / Linux），在浏览器 \`http://127.0.0.1:3388\` 中管理汉化与版本更新。
 - **Windows 手动替换**：确认客户端与本补丁版本完全匹配。退出客户端并备份原始 \`app.asar\` 后，再将下载的文件覆盖到 \`resources/app.asar\` 并重启 Antigravity。
 `;
 }
@@ -319,6 +340,10 @@ function generateReleaseAssets({
   if (!fs.existsSync(readySrc)) {
     console.error('错误: 未找到根目录下的 app.asar.ready，请先编译生成就绪包！');
     process.exit(1);
+  }
+  const readyAsarVer = normalizeVersion(readAsarPackageVersion(readySrc));
+  if (!readyAsarVer || readyAsarVer !== normalizeVersion(baseClientVer)) {
+    throw new Error(`app.asar.ready 内置版本 (${readyAsarVer || '无法读取'}) 与目标客户端基线版本 (${baseClientVer}) 不一致，请先重新生成 app.asar.ready！`);
   }
 
   fs.mkdirSync(releaseDir, { recursive: true });

@@ -5,60 +5,12 @@ const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
 const { readAsarPackageVersion } = require('./asar-version');
-const { findValidOfficialBackup, normalizeVersion } = require('./src/backup-utils');
-
-const LOCALIZED_CACHE_MAX = 128;
-const localizedAsarCache = new Map();
-const MARKER_ENGINE = Buffer.from('// Antigravity 2.0 Chinese Localization Engine');
-const MARKER_MENU = Buffer.from('menuTranslationMap');
-const MARKER_DOM = Buffer.from('DOM_TRANSLATOR_INJECTION');
-
-// 特征指纹检测：判断 asar 文件是否已经注入汉化代码（带 statSync { size, mtimeMs, ctimeMs } LRU 缓存，上限 128 项）
-function isLocalizedAsar(filePath) {
-  if (typeof filePath !== 'string' || !filePath) return false;
-  const resolved = path.resolve(filePath);
-  try {
-    const stat = fs.statSync(resolved);
-    if (!stat.isFile()) return false;
-    const cached = localizedAsarCache.get(resolved);
-    if (cached &&
-        cached.size === stat.size &&
-        cached.mtimeMs === stat.mtimeMs &&
-        cached.ctimeMs === stat.ctimeMs) {
-      localizedAsarCache.delete(resolved);
-      localizedAsarCache.set(resolved, cached);
-      return cached.localized;
-    }
-    const buf = fs.readFileSync(resolved);
-    const localized = buf.includes(MARKER_ENGINE) ||
-                      buf.includes(MARKER_MENU) ||
-                      buf.includes(MARKER_DOM);
-    if (localizedAsarCache.has(resolved)) {
-      localizedAsarCache.delete(resolved);
-    } else if (localizedAsarCache.size >= LOCALIZED_CACHE_MAX) {
-      localizedAsarCache.delete(localizedAsarCache.keys().next().value);
-    }
-    localizedAsarCache.set(resolved, {
-      size: stat.size,
-      mtimeMs: stat.mtimeMs,
-      ctimeMs: stat.ctimeMs,
-      localized
-    });
-    return localized;
-  } catch (_) {
-    localizedAsarCache.delete(resolved);
-    return false;
-  }
-}
-
-// 计算文件的 SHA256 哈希
-async function hashFile(filePath) {
-  const hash = crypto.createHash('sha256');
-  for await (const chunk of fs.createReadStream(filePath)) {
-    hash.update(chunk);
-  }
-  return hash.digest('hex');
-}
+const {
+  findValidOfficialBackup,
+  normalizeVersion,
+  isLocalizedAsar,
+  hashFile
+} = require('./src/backup-utils');
 
 /**
  * 寻找本地可用的汉化补丁包
@@ -142,7 +94,6 @@ async function findAvailablePatch({ workspaceDir, targetVersion, releaseManager 
                       version: readAsarPackageVersion(subFile),
                       size: stat.size
                     });
-                    break;
                   }
                 } catch (_) {}
               }
@@ -153,26 +104,18 @@ async function findAvailablePatch({ workspaceDir, targetVersion, releaseManager 
     }
   }
 
-  if (candidates.length === 0) {
-    return null;
-  }
-
   const normTarget = normalizeVersion(targetVersion);
-
-  // 如果目标版本明确，优先查找版本精确匹配的补丁
+  // 同版本原包也能读出版本号，不能让它遮住后面的汉化缓存。
   if (normTarget) {
-    const exactMatch = candidates.find(c => normalizeVersion(c.version) === normTarget);
+    const exactMatch = candidates.find(c => normalizeVersion(c.version) === normTarget && isLocalizedAsar(c.path));
     if (exactMatch) {
       return { ...exactMatch, isMatch: true };
     }
   }
 
-  // 若无精确匹配，按优先级返回第一个候选（并标记是否匹配）
-  const primary = candidates[0];
-  const primaryNorm = normalizeVersion(primary.version);
-  const isMatch = Boolean(normTarget && primaryNorm && normTarget === primaryNorm);
-
-  return { ...primary, isMatch };
+  // 保留版本不可读和版本不匹配的诊断，跳过能识别为原版的归档。
+  const primary = candidates.find(c => !c.version || isLocalizedAsar(c.path));
+  return primary ? { ...primary, isMatch: false } : null;
 }
 
 /**
@@ -240,7 +183,10 @@ async function executeAutoRestore({
   stopProcesses,
   forceStop = true,
   candidatePatch = null,
-  stopTimeoutMs = 3000
+  stopTimeoutMs = 3000,
+  fetchRemote = false,
+  maxRemotePages = 3,
+  ignoreWriteLock = false
 } = {}) {
   const wsDir = workspaceDir || path.resolve(__dirname);
   const status = await checkClientStatus({ appDir, getResourcesDir });
@@ -262,14 +208,87 @@ async function executeAutoRestore({
     };
   }
 
-  // 寻找或使用指定的补丁包
-  const patch = candidatePatch || await findAvailablePatch({
+  // 寻找或使用指定的本地补丁包
+  let patch = candidatePatch || await findAvailablePatch({
     workspaceDir: wsDir,
     targetVersion: status.appVersion,
     releaseManager
   });
 
+  const appNorm = normalizeVersion(status.appVersion);
+  // 候选元数据和缓存标签可能过期，写入前以实际归档中的版本为准。
+  let patchVersion = patch ? readAsarPackageVersion(patch.path) : null;
+  let patchNorm = normalizeVersion(patchVersion);
+
+  // 仅在显式开启 fetchRemote 且本地未命中严格匹配版本时，通过 releaseManager 安全拉取云端匹配 Release
+  let fetchedFromRemote = false;
+  let remoteTag = null;
+  let remoteAttempted = false;
+  let remoteStatus = null;
+  let remoteError = '';
+
+  if (fetchRemote && !candidatePatch && appNorm && (!patch || patchNorm !== appNorm)) {
+    remoteAttempted = true;
+    if (!releaseManager || typeof releaseManager.fetchReleaseForVersion !== 'function') {
+      remoteStatus = 'FETCH_FAILED';
+      remoteError = '未提供可用的云端发布管理器';
+    } else {
+      try {
+        const fetched = await releaseManager.fetchReleaseForVersion(status.appVersion, {
+          maxPages: maxRemotePages,
+          ignoreWriteLock: Boolean(ignoreWriteLock)
+        });
+        if (fetched && fetched.downloaded && fetched.path) {
+          fetchedFromRemote = true;
+          remoteTag = fetched.tag || null;
+          remoteStatus = 'DOWNLOADED';
+          patch = {
+            source: 'download-cache',
+            cacheId: fetched.cacheId,
+            tag: fetched.tag,
+            path: fetched.path,
+            size: fetched.size,
+            sha256: fetched.sha256
+          };
+          patchVersion = readAsarPackageVersion(patch.path);
+          patchNorm = normalizeVersion(patchVersion);
+        } else if (fetched && fetched.reason === 'REMOTE_NOT_FOUND') {
+          remoteStatus = 'NOT_FOUND';
+        } else {
+          remoteStatus = 'FETCH_FAILED';
+          remoteError = (fetched && fetched.error) || '云端拉取匹配补丁失败';
+        }
+      } catch (err) {
+        remoteStatus = 'FETCH_FAILED';
+        remoteError = err && err.message ? err.message : String(err);
+      }
+    }
+  }
+
   if (!patch) {
+    if (remoteAttempted && remoteStatus === 'NOT_FOUND') {
+      return {
+        success: false,
+        code: 'VERSION_MISMATCH',
+        appVersion: status.appVersion,
+        patchVersion: null,
+        remoteAttempted: true,
+        remoteStatus,
+        message: `[安全拦截] 本地未找到可用补丁，且云端 GitHub Releases 暂未发布适配 v${status.appVersion} 的汉化包。为防止跨版本覆盖导致异常，已安全拦截。`
+      };
+    }
+    if (remoteAttempted && remoteStatus === 'FETCH_FAILED') {
+      return {
+        success: false,
+        code: 'REMOTE_FETCH_FAILED',
+        appVersion: status.appVersion,
+        patchVersion: null,
+        remoteAttempted: true,
+        remoteStatus,
+        remoteError,
+        message: `[安全拦截] 本地未找到可用补丁，且云端拉取适配 v${status.appVersion} 的汉化包失败（${remoteError}），已安全拦截。`
+      };
+    }
     return {
       success: false,
       code: 'NO_PATCH_FOUND',
@@ -278,12 +297,20 @@ async function executeAutoRestore({
     };
   }
 
-  const appNorm = normalizeVersion(status.appVersion);
-  // 候选元数据和缓存标签可能过期，写入前以实际归档中的版本为准。
-  const patchVersion = readAsarPackageVersion(patch.path);
-  const patchNorm = normalizeVersion(patchVersion);
-
   if (!appNorm || !patchNorm) {
+    if (fetchedFromRemote && appNorm && !patchNorm) {
+      return {
+        success: false,
+        code: 'REMOTE_FETCH_FAILED',
+        appVersion: status.appVersion,
+        patchVersion: null,
+        patchPath: patch.path,
+        remoteAttempted: true,
+        remoteStatus: 'VERIFY_FAILED',
+        remoteError: '下载的云端汉化包无法读取有效版本号',
+        message: `[安全拦截] 从云端 Release (${remoteTag || '未知'}) 拉取的汉化包无法读取有效版本号，已阻止覆盖。`
+      };
+    }
     return {
       success: false,
       code: 'VERSION_UNKNOWN',
@@ -297,13 +324,36 @@ async function executeAutoRestore({
   // 核心安全拦截：版本兼容性校验
   // 仅允许已确认版本相同的客户端与补丁，避免覆盖官方更新。
   if (appNorm !== patchNorm) {
+    let message = `[安全拦截] 客户端已由官方更新为 v${status.appVersion}，但本地补丁版本为 v${patchVersion}。为防止界面崩溃或白屏，已阻止覆盖。请通过控制中心下载对应 v${status.appVersion} 的汉化包。`;
+    if (fetchedFromRemote) {
+      message = `[安全拦截] 云端 Release (${remoteTag || '未知'}) 归档内实际版本为 v${patchVersion}，与当前客户端 v${status.appVersion} 不一致。为防止界面崩溃或白屏，已阻止覆盖。`;
+    } else if (remoteAttempted && remoteStatus === 'NOT_FOUND') {
+      message = `[安全拦截] 客户端已由官方更新为 v${status.appVersion}，本地补丁版本为 v${patchVersion}，且云端 GitHub Releases 暂未发布适配 v${status.appVersion} 的汉化包。为防止界面崩溃或白屏，已阻止覆盖。`;
+    } else if (remoteAttempted && remoteStatus === 'FETCH_FAILED') {
+      message = `[安全拦截] 客户端已由官方更新为 v${status.appVersion}，本地补丁版本为 v${patchVersion}，且云端拉取失败（${remoteError}）。为防止界面崩溃或白屏，已阻止覆盖。`;
+    }
     return {
       success: false,
       code: 'VERSION_MISMATCH',
       appVersion: status.appVersion,
       patchVersion,
       patchPath: patch.path,
-      message: `[安全拦截] 客户端已由官方更新为 v${status.appVersion}，但本地补丁版本为 v${patchVersion}。为防止界面崩溃或白屏，已阻止覆盖。请通过控制中心下载对应 v${status.appVersion} 的汉化包。`
+      ...(remoteAttempted ? { remoteAttempted: true, remoteStatus, ...(remoteError ? { remoteError } : {}) } : {}),
+      message
+    };
+  }
+
+  // 指定的补丁和云端下载不经过本地候选筛选，停进程前统一核实。
+  if (!isLocalizedAsar(patch.path)) {
+    const reason = '补丁包中未检测到汉化标记';
+    return {
+      success: false,
+      code: fetchedFromRemote ? 'REMOTE_FETCH_FAILED' : 'INSTALL_FAILED',
+      appVersion: status.appVersion,
+      patchVersion,
+      patchPath: patch.path,
+      ...(fetchedFromRemote ? { remoteAttempted: true, remoteStatus: 'VERIFY_FAILED', remoteError: reason } : {}),
+      message: `[安全拦截] ${reason}，已阻止覆盖。请确认使用的是同版本汉化包。`
     };
   }
 
@@ -373,79 +423,151 @@ async function executeAutoRestore({
     }
   }
 
-  // 执行安全备份
+  // 安全检查：拒绝符号链接/目录联接（直接 lstat，杜绝悬空符号链接绕过）
+  async function assertNotLink(targetPath, label) {
+    try {
+      const st = await fsp.lstat(targetPath);
+      if (st.isSymbolicLink()) {
+        throw new Error(`${label}不允许使用符号链接或目录联接: ${targetPath}`);
+      }
+      return st;
+    } catch (err) {
+      if (err && err.code === 'ENOENT') return null;
+      throw err;
+    }
+  }
+
+  // 执行安全备份与原子安装（若补丁来自 download-cache，通过 releaseManager.withCachedFile 协同加锁并强制 SHA-256 校验）
   const asarPath = status.asarPath;
   const resourcesDir = status.resourcesDir;
-  let createdBackupPath = null;
   const standardBackup = path.join(resourcesDir, 'app.asar.bak');
 
-  try {
-    const backupExists = fs.existsSync(standardBackup);
-    const backupLocalized = backupExists && isLocalizedAsar(standardBackup);
-    const backupVersion = backupExists ? readAsarPackageVersion(standardBackup) : null;
-    const isDifferentVersion = backupExists && status.appVersion && backupVersion &&
-      (normalizeVersion(status.appVersion) !== normalizeVersion(backupVersion));
-
-    // 如果备份不存在、已被汉化污染、或备份版本与当前官方原版不一致（官方更新覆盖了新版本原版）
-    if (!backupExists || backupLocalized || isDifferentVersion) {
-      if (backupExists && !backupLocalized) {
-        const archivedName = `app.asar.bak.${backupVersion || 'old'}.${Date.now().toString().slice(-6)}`;
-        try {
-          await fsp.copyFile(standardBackup, path.join(resourcesDir, archivedName));
-        } catch (_) {}
-      }
-      await fsp.copyFile(asarPath, standardBackup);
-      createdBackupPath = standardBackup;
-    }
-  } catch (err) {
-    // 备份若失败，不强行写目标
-    return {
-      success: false,
-      code: 'BACKUP_FAILED',
-      message: `创建安全原版备份失败: ${err.message}`
-    };
-  }
-
-  // 原子安装补丁
-  const token = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
-  const stagePath = path.join(resourcesDir, `.app.asar.restore-${token}.stage`);
-  try {
-    // 1. 复制到同目录暂存文件
-    await fsp.copyFile(patch.path, stagePath);
-    // 2. 哈希比对确认复制完整性
-    const patchHash = await hashFile(patch.path);
-    const stageHash = await hashFile(stagePath);
-    if (patchHash !== stageHash) {
-      throw new Error('汉化包暂存写入校验失败，SHA256 不一致');
-    }
-    // 等待进程退出和复制期间文件可能变化，提交前再次核对实际版本。
-    if (normalizeVersion(readAsarPackageVersion(stagePath)) !== appNorm ||
-        normalizeVersion(readAsarPackageVersion(asarPath)) !== appNorm) {
-      throw new Error('客户端或暂存汉化包版本已变化，已阻止覆盖，请重新检查后重试');
-    }
-    // 3. 原子重命名覆盖目标
-    await fsp.rename(stagePath, asarPath);
-
-    return {
-      success: true,
-      code: 'RESTORED',
-      appVersion: status.appVersion,
-      patchVersion,
-      patchPath: patch.path,
-      backupPath: createdBackupPath || standardBackup,
-      message: `汉化补丁 (v${patchVersion}) 已成功安全恢复！`
-    };
-  } catch (err) {
-    // 清理暂存文件
+  const performBackupAndInstall = async (sourcePatchPath, expectedSha256) => {
     try {
-      if (fs.existsSync(stagePath)) await fsp.unlink(stagePath);
-    } catch (_) {}
-    return {
-      success: false,
-      code: 'INSTALL_FAILED',
-      message: `覆盖汉化补丁失败: ${err.message}`
-    };
+      await assertNotLink(appDir, '安装目录');
+      await assertNotLink(resourcesDir, 'Resources 目录');
+      await assertNotLink(asarPath, 'app.asar');
+      await assertNotLink(standardBackup, 'app.asar.bak');
+      await assertNotLink(sourcePatchPath, '汉化补丁文件');
+    } catch (err) {
+      return {
+        success: false,
+        code: 'BACKUP_FAILED',
+        message: `安全路径校验失败: ${err.message}`
+      };
+    }
+
+    let createdBackupPath = null;
+    try {
+      const backupStat = await assertNotLink(standardBackup, 'app.asar.bak');
+      const backupExists = Boolean(backupStat);
+      const backupLocalized = backupExists && isLocalizedAsar(standardBackup);
+      const backupVersion = backupExists ? readAsarPackageVersion(standardBackup) : null;
+      const backupInvalid = backupExists && (!backupStat.isFile() || backupStat.size === 0 || !backupVersion);
+      const isDifferentVersion = backupExists && status.appVersion && backupVersion &&
+        (normalizeVersion(status.appVersion) !== normalizeVersion(backupVersion));
+
+      // 如果备份不存在、0 字节/损坏无法读取版本、已被汉化污染、或备份版本与当前官方原版不一致
+      if (!backupExists || backupLocalized || backupInvalid || isDifferentVersion) {
+        if (backupExists && !backupLocalized && !backupInvalid) {
+          const safeVer = String(backupVersion || 'old')
+            .replace(/[^A-Za-z0-9._-]/g, '_')
+            .replace(/\.{2,}/g, '_')
+            .replace(/^[._]+|[._]+$/g, '')
+            .slice(0, 48) || 'old';
+          const archivedName = `app.asar.bak.${safeVer}.${Date.now().toString().slice(-6)}`;
+          try {
+            await fsp.copyFile(standardBackup, path.join(resourcesDir, archivedName), fs.constants.COPYFILE_EXCL);
+          } catch (_) {}
+        }
+        const bakStage = path.join(resourcesDir, `.app.asar.bak-${Date.now()}-${crypto.randomBytes(6).toString('hex')}.stage`);
+        try {
+          await fsp.copyFile(asarPath, bakStage, fs.constants.COPYFILE_EXCL);
+          if (await hashFile(asarPath) !== await hashFile(bakStage)) {
+            throw new Error('备份暂存写入校验失败，SHA256 不一致');
+          }
+          await fsp.rename(bakStage, standardBackup);
+        } catch (bakErr) {
+          try { await fsp.unlink(bakStage); } catch (_) {}
+          throw bakErr;
+        }
+        createdBackupPath = standardBackup;
+      }
+    } catch (err) {
+      // 备份若失败，不强行写目标
+      return {
+        success: false,
+        code: 'BACKUP_FAILED',
+        message: `创建安全原版备份失败: ${err.message}`
+      };
+    }
+
+    // 原子安装补丁
+    const token = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
+    const stagePath = path.join(resourcesDir, `.app.asar.restore-${token}.stage`);
+    try {
+      // 1. 以 COPYFILE_EXCL 复制到同目录暂存文件，杜绝预设软链替换
+      await fsp.copyFile(sourcePatchPath, stagePath, fs.constants.COPYFILE_EXCL);
+      // 2. 哈希比对确认复制完整性，并强校验下载缓存声明的期望 SHA-256
+      const patchHash = await hashFile(sourcePatchPath);
+      const stageHash = await hashFile(stagePath);
+      if (patchHash !== stageHash) {
+        throw new Error('汉化包暂存写入校验失败，SHA256 不一致');
+      }
+      if (expectedSha256 && stageHash !== String(expectedSha256).toLowerCase()) {
+        throw new Error('汉化包 SHA256 校验失败，缓存文件可能已损坏或被篡改');
+      }
+      // 等待进程退出和复制期间文件可能变化，提交前再次核对实际版本。
+      if (normalizeVersion(readAsarPackageVersion(stagePath)) !== appNorm ||
+          normalizeVersion(readAsarPackageVersion(asarPath)) !== appNorm) {
+        throw new Error('客户端或暂存汉化包版本已变化，已阻止覆盖，请重新检查后重试');
+      }
+      if (!isLocalizedAsar(stagePath)) {
+        throw new Error('暂存补丁包中未检测到汉化标记，已阻止覆盖');
+      }
+      // 3. 原子重命名覆盖目标
+      await fsp.rename(stagePath, asarPath);
+
+      return {
+        success: true,
+        code: 'RESTORED',
+        appVersion: status.appVersion,
+        patchVersion,
+        patchPath: sourcePatchPath,
+        backupPath: createdBackupPath || standardBackup,
+        ...(fetchedFromRemote ? { fetchedFromRemote: true, releaseTag: remoteTag } : {}),
+        message: fetchedFromRemote
+          ? `汉化补丁 (v${patchVersion}，已从云端 Release ${remoteTag} 拉取并校验) 已成功安全恢复！`
+          : `汉化补丁 (v${patchVersion}) 已成功安全恢复！`
+      };
+    } catch (err) {
+      // 清理暂存文件
+      try {
+        await fsp.unlink(stagePath);
+      } catch (_) {}
+      return {
+        success: false,
+        code: 'INSTALL_FAILED',
+        message: `覆盖汉化补丁失败: ${err.message}`
+      };
+    }
+  };
+
+  if (patch.source === 'download-cache' && patch.cacheId && releaseManager && typeof releaseManager.withCachedFile === 'function') {
+    try {
+      return await releaseManager.withCachedFile(patch.cacheId, async (verifiedCache) => {
+        return performBackupAndInstall(verifiedCache.path, verifiedCache.sha256 || patch.sha256);
+      });
+    } catch (err) {
+      return {
+        success: false,
+        code: 'INSTALL_FAILED',
+        message: `缓存校验或加锁失败: ${err.message}`
+      };
+    }
   }
+
+  return performBackupAndInstall(patch.path, patch.sha256);
 }
 
 module.exports = {

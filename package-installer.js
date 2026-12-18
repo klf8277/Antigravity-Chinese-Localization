@@ -5,7 +5,7 @@ const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
 const { readAsarPackageVersion } = require('./asar-version');
-const { normalizeVersion } = require('./src/backup-utils');
+const { isBackupFilename, normalizeVersion, hashFile } = require('./src/backup-utils');
 const {
   verifySameOriginAndToken,
   readJsonBody,
@@ -55,23 +55,20 @@ async function regularFile(filePath) {
   return stat;
 }
 
-async function hashFile(filePath) {
-  const hash = crypto.createHash('sha256');
-  for await (const chunk of fs.createReadStream(filePath)) hash.update(chunk);
-  return hash.digest('hex');
-}
-
 function assertCompatiblePackageVersion(targetAsarPath, candidatePath) {
   const v1 = readAsarPackageVersion(targetAsarPath);
   const v2 = readAsarPackageVersion(candidatePath);
-  if (v1 !== null && v2 !== null && normalizeVersion(v1) !== normalizeVersion(v2)) {
+  if (v1 === null || v2 === null) {
+    throw failure('无法读取当前客户端或待安装汉化包的版本信息（归档可能已损坏），已阻止覆盖', 409);
+  }
+  if (normalizeVersion(v1) !== normalizeVersion(v2)) {
     throw failure(`汉化包版本 (v${v2}) 与当前客户端版本 (v${v1}) 不一致，已阻止跨版本覆盖`, 409);
   }
 }
 
 async function findMatchingBackup(resourcesDir, size, sha256) {
   const names = (await fsp.readdir(resourcesDir))
-    .filter(name => name === 'app.asar.bak' || name.startsWith('app.asar.backup-') || name.startsWith('app.asar.bak.')).sort();
+    .filter(isBackupFilename).sort();
   for (const name of names) {
     const filePath = path.join(resourcesDir, name);
     // Older timestamped backups are eligible too. Never trust the filename
@@ -157,10 +154,12 @@ function createPackageInstaller({
     assertCompatiblePackageVersion(asarPath, cache.path);
     const token = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}`;
     const stagePath = path.join(resourcesDir, `.app.asar.install-${token}.stage`);
+    const backupStagePath = path.join(resourcesDir, `.app.asar.backup-${originalHash.slice(0, 16)}-${token}.stage`);
     const rollbackPath = path.join(resourcesDir, `.app.asar.rollback-${token}.stage`);
     let backupPath;
     let backupReused = false;
     let stageCreated = false;
+    let backupStageCreated = false;
     let rollbackCreated = false;
     let commitAttempted = false;
     try {
@@ -174,7 +173,17 @@ function createPackageInstaller({
       backupReused = Boolean(backupPath);
       if (!backupPath) {
         backupPath = path.join(resourcesDir, `app.asar.backup-${originalHash.slice(0, 16)}-${token}`);
-        await fsp.copyFile(asarPath, backupPath, fs.constants.COPYFILE_EXCL);
+        try {
+          await fsp.copyFile(asarPath, backupStagePath, fs.constants.COPYFILE_EXCL);
+          backupStageCreated = true;
+        } catch (copyErr) {
+          if (copyErr && copyErr.code !== 'EEXIST') backupStageCreated = true;
+          throw copyErr;
+        }
+        await regularFile(backupStagePath);
+        if (await hashFile(backupStagePath) !== originalHash) throw failure('备份期间原文件发生变化，已暂停安装', 409);
+        await fsp.rename(backupStagePath, backupPath);
+        backupStageCreated = false;
       }
       await regularFile(backupPath);
       if (await hashFile(backupPath) !== originalHash) throw failure('备份期间原文件发生变化，已暂停安装', 409);
@@ -239,7 +248,11 @@ function createPackageInstaller({
       throw error;
     } finally {
       // Backups and downloaded packages are never removed automatically.
-      for (const [filePath, created] of [[stagePath, stageCreated], [rollbackPath, rollbackCreated]]) {
+      for (const [filePath, created] of [
+        [stagePath, stageCreated],
+        [backupStagePath, backupStageCreated],
+        [rollbackPath, rollbackCreated]
+      ]) {
         if (!created) continue;
         try { await fsp.unlink(filePath); } catch (_) {}
       }

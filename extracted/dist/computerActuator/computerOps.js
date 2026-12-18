@@ -10,7 +10,7 @@
  * Platform-free: no DOM, React, Electron or Node built-ins (deps_test.ts).
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.MAX_ACTOR_LABEL_BYTES = exports.AGENT_COLOR_COUNT = exports.ERR_TEXT = exports.MAX_BROWSER_PAGES = exports.MAX_SCROLL_LINES = exports.MAX_TEXT_RUNES = exports.MAX_ACTIONS = exports.MAX_SETTLE_MS = exports.MAX_WAIT_MS = exports.MAX_LONG_EDGE_PX = exports.MIN_LONG_EDGE_PX = exports.DEFAULT_LONG_EDGE_PX = exports.MAX_VERSION_BYTES = exports.MAX_FOCUSED_BYTES = exports.MAX_TITLE_BYTES = exports.AX_SNAPSHOT_TRUNCATED_NOTICE = exports.MAX_AX_SNAPSHOT_BYTES = exports.BACKGROUND_CONFINEMENT_VERSION = exports.FOREGROUND_CONFINEMENT_VERSION = exports.HANDLER_CONFINEMENT_VERSION = exports.COMPUTER_ACTUATOR_TYPE_VERSION = exports.COMPUTER_ACTUATOR_TYPE = void 0;
+exports.MAX_ACTOR_LABEL_BYTES = exports.AGENT_COLOR_COUNT = exports.ERR_TEXT = exports.MAX_BROWSER_PAGES = exports.MAX_MENU_ITEM_BYTES = exports.MAX_MENU_PATH_ITEMS = exports.MIN_MENU_PATH_ITEMS = exports.FINDER_BUNDLE_ID = exports.MAX_OPEN_FILE_PATH_BYTES = exports.MAX_POINTER_HOLD_MS = exports.MAX_DRAG_VIA_POINTS = exports.MAX_SCROLL_LINES = exports.MAX_AX_TYPE_RUNES = exports.MAX_TEXT_RUNES = exports.MAX_ACTIONS = exports.MAX_SETTLE_MS = exports.MAX_WAIT_MS = exports.MAX_LONG_EDGE_PX = exports.MIN_LONG_EDGE_PX = exports.DEFAULT_LONG_EDGE_PX = exports.MAX_VERSION_BYTES = exports.MAX_FOCUSED_BYTES = exports.MAX_TITLE_BYTES = exports.AX_SNAPSHOT_TRUNCATED_NOTICE = exports.MAX_AX_SNAPSHOT_BYTES = exports.BACKGROUND_CONFINEMENT_VERSION = exports.FOREGROUND_CONFINEMENT_VERSION = exports.HANDLER_CONFINEMENT_VERSION = exports.COMPUTER_ACTUATOR_TYPE_VERSION = exports.COMPUTER_ACTUATOR_TYPE = void 0;
 exports.truncateUtf8 = truncateUtf8;
 exports.truncateSnapshot = truncateSnapshot;
 exports.clamp = clamp;
@@ -24,6 +24,16 @@ exports.healthKey = healthKey;
 exports.isPointerAction = isPointerAction;
 exports.geometryChanged = geometryChanged;
 exports.toDriverPolicy = toDriverPolicy;
+exports.isFinderAppSpec = isFinderAppSpec;
+exports.openFilePathError = openFilePathError;
+exports.openFileActionArgsError = openFileActionArgsError;
+exports.deniedMenuBundleId = deniedMenuBundleId;
+exports.normalizeMenuPath = normalizeMenuPath;
+exports.menuActionArgsError = menuActionArgsError;
+exports.axTypeTextError = axTypeTextError;
+exports.axKeyActionArgsError = axKeyActionArgsError;
+exports.axTypeActionArgsError = axTypeActionArgsError;
+exports.isBackgroundWindowPointerAction = isBackgroundWindowPointerAction;
 exports.isForegroundAction = isForegroundAction;
 exports.isBackgroundAction = isBackgroundAction;
 exports.isForegroundBatch = isForegroundBatch;
@@ -39,18 +49,12 @@ exports.setFocused = setFocused;
 const protobuf_1 = require("@bufbuild/protobuf"); // from //third_party/javascript/bufbuild_protobuf
 const actuator_pb_1 = require("../proto/actuator_pb"); // from //third_party/jetski/actuator_pb:actuator_ts_proto
 const computer_payload_pb_1 = require("../proto/computer_payload_pb"); // from //third_party/jetski/cortex/ext/plugins/computer/computerpb:computer_payload_ts_proto
+const driver_1 = require("./driver");
+Object.defineProperty(exports, "HANDLER_CONFINEMENT_VERSION", { enumerable: true, get: function () { return driver_1.HANDLER_CONFINEMENT_VERSION; } });
 /** The wire actuator type (actuator_pb `actuator_type`). */
 exports.COMPUTER_ACTUATOR_TYPE = 'computer';
 /** The wire actuator type version (actuator_pb `actuator_type_version`). */
 exports.COMPUTER_ACTUATOR_TYPE_VERSION = 1;
-/**
- * App-confinement level this layer forwards (R4): 1 = allowed apps (§9 lock)
- * plus WINDOW_OFF_DISPLAY; 2 = 1 + the browser page policy (R3 minimal) and
- * browser_pages / blocked_host back; 3 = 2 + background actions (bind_app,
- * AX snapshot/actions, window capture), each confined like input. The Hello
- * advertises min(surface, this).
- */
-exports.HANDLER_CONFINEMENT_VERSION = 3;
 /** The level a batch with only foreground (or neutral) actions needs. */
 exports.FOREGROUND_CONFINEMENT_VERSION = 2;
 /** The level a batch with any background action needs. */
@@ -82,8 +86,23 @@ exports.MAX_SETTLE_MS = 5000;
 exports.MAX_ACTIONS = 20;
 /** Longest TYPE text, in characters. */
 exports.MAX_TEXT_RUNES = 2000;
+/** Longest AX_TYPE text, in Unicode scalar runes (matches LS parseAXTypeText). */
+exports.MAX_AX_TYPE_RUNES = 1500;
 /** Largest scroll per action, in lines per axis. */
 exports.MAX_SCROLL_LINES = 20;
+/** Most intermediate waypoints on a single DRAG action. */
+exports.MAX_DRAG_VIA_POINTS = 32;
+/** Maximum hold/dwell duration (`hold_ms` / `holdMs`) on CLICK, DRAG, and MOVE. */
+exports.MAX_POINTER_HOLD_MS = 5000;
+/** Maximum UTF-8 byte length of `file_path` / `filePath` on OPEN_FILE. */
+exports.MAX_OPEN_FILE_PATH_BYTES = 1024;
+/** Finder bundle ID (refused by OPEN_FILE so files never dispatch to default handlers). */
+exports.FINDER_BUNDLE_ID = 'com.apple.finder';
+/** Minimum and maximum number of items in `menu_path` on MENU / `app.menu`. */
+exports.MIN_MENU_PATH_ITEMS = 2;
+exports.MAX_MENU_PATH_ITEMS = 8;
+/** Maximum UTF-8 byte length of each trimmed item in `menu_path`. */
+exports.MAX_MENU_ITEM_BYTES = 128;
 /** Most browser page reports in one result. */
 exports.MAX_BROWSER_PAGES = 16;
 // LINT.ThenChange(
@@ -98,6 +117,7 @@ exports.ERR_TEXT = {
     ABANDONED: 'ACTION_FAILED: the language server abandoned this request (cancelled, timed out, disconnected or superseded); remaining actions were not run.',
     TARGET_CHANGED_LOCKED: 'TARGET_CHANGED: that input would reach an app this batch does not hold (another agent may be working in it); call focus_app on the app you need first, then take a fresh screenshot.',
     AGENT_STOPPED: 'AGENT_STOPPED: the user stopped this agent in AGY. Stop now and return control to the parent agent; other agents may continue.',
+    AGENT_TAKEN_OVER: "AGENT_STOPPED: the user took over this agent's app. Stop now and return control to the parent agent; other agents may continue.",
     AGENT_PAUSED: "AGENT_PAUSED: the user took over this agent's app in the AGY Hub. Stop now and return control to the parent agent; you can be re-invoked after the user hands it back.",
     POINTER_BUSY: 'POINTER_BUSY: another computer subagent is using the mouse and keyboard. Do this step with background actions (bind_app, ax_snapshot, ax_*) if they can do it; otherwise stop and report back to the parent agent instead of retrying.',
 };
@@ -154,7 +174,7 @@ function toProtoGeometry(d) {
  */
 function confinementVersion(info, max) {
     const surface = info.appConfinementVersion;
-    let v = Math.min(Number.isInteger(surface) && surface > 0 ? surface : 0, exports.HANDLER_CONFINEMENT_VERSION);
+    let v = Math.min(Number.isInteger(surface) && surface > 0 ? surface : 0, driver_1.HANDLER_CONFINEMENT_VERSION);
     if (max !== undefined && Number.isInteger(max) && max >= 0) {
         v = Math.min(v, max);
     }
@@ -253,7 +273,9 @@ function isPointerAction(a) {
     switch (a.type) {
         case computer_payload_pb_1.ComputerActionType.CLICK:
         case computer_payload_pb_1.ComputerActionType.DOUBLE_CLICK:
+        case computer_payload_pb_1.ComputerActionType.TRIPLE_CLICK:
         case computer_payload_pb_1.ComputerActionType.RIGHT_CLICK:
+        case computer_payload_pb_1.ComputerActionType.MIDDLE_CLICK:
         case computer_payload_pb_1.ComputerActionType.MOVE:
         case computer_payload_pb_1.ComputerActionType.DRAG:
             return true;
@@ -265,12 +287,19 @@ function isPointerAction(a) {
 }
 /** True if the live display no longer matches what the LS scaled against. */
 function geometryChanged(req, live) {
+    // Window-scoped pointer actions (window_id) fence themselves on their
+    // window's size (WINDOW_GEOMETRY_CHANGED), not on the display's.
+    const displayPointers = req.actions.some((a) => isPointerAction(a) && !(a.windowId > 0));
+    const windowPointers = req.actions.some((a) => isPointerAction(a) && a.windowId > 0);
     if (!req.expectedWidthPoints &&
         !req.expectedHeightPoints &&
         !req.expectedDisplayId) {
-        // No cached geometry is fine only for a batch without pointer actions
-        // (e.g. the first screenshot); pointer coordinates need a fence.
-        return req.actions.some(isPointerAction);
+        // No cached geometry is fine only for a batch without display-point
+        // pointer actions (e.g. the first screenshot); they need a fence.
+        return displayPointers;
+    }
+    if (windowPointers && !displayPointers) {
+        return false;
     }
     if (req.expectedDisplayId && req.expectedDisplayId !== live.displayId) {
         return true;
@@ -294,29 +323,438 @@ function toDriverPolicy(allowedAppIds, urlPolicy) {
     return policy;
 }
 /**
+ * Whether `app` explicitly names macOS Finder (`com.apple.finder` or `Finder`),
+ * which OPEN_FILE refuses so files can never dispatch to arbitrary default
+ * URL/application handlers.
+ */
+function isFinderAppSpec(app) {
+    const lower = app.trim().toLowerCase();
+    return (lower === exports.FINDER_BUNDLE_ID || lower === 'finder' || lower === 'finder.app');
+}
+/**
+ * Validates `filePath` for OPEN_FILE / `app.openFile(filePath)`: non-empty
+ * absolute POSIX path starting with `/`, at most {@link MAX_OPEN_FILE_PATH_BYTES}
+ * UTF-8 bytes, valid Unicode scalars, no NUL or control characters, not `/`,
+ * and no `..` path segments. Undefined when valid.
+ */
+function openFilePathError(filePath) {
+    if (!filePath) {
+        return 'open_file requires a non-empty absolute file_path';
+    }
+    for (const ch of filePath) {
+        const cp = ch.codePointAt(0);
+        if (cp === undefined || (cp >= 0xd800 && cp <= 0xdfff)) {
+            return 'open_file file_path must contain valid Unicode scalars';
+        }
+        if (cp === 0 || cp < 0x20 || cp === 0x7f || (cp >= 0x80 && cp <= 0x9f)) {
+            return 'open_file file_path must not contain NUL or control characters';
+        }
+    }
+    if (utf8.encode(filePath).length > exports.MAX_OPEN_FILE_PATH_BYTES) {
+        return `open_file file_path exceeds max ${exports.MAX_OPEN_FILE_PATH_BYTES} bytes`;
+    }
+    if (!filePath.startsWith('/')) {
+        return "open_file file_path must be an absolute POSIX path starting with '/'";
+    }
+    if (filePath.endsWith('/')) {
+        return "open_file file_path must name a file and must not end with '/'";
+    }
+    const segments = filePath.split('/');
+    if (segments.some((seg) => seg === '..' || seg === '.')) {
+        return "open_file file_path must not contain '.' or '..' path segments";
+    }
+    if (!segments.some((seg) => seg !== '' && seg !== '.')) {
+        return 'open_file file_path must name a file, not the root directory';
+    }
+    return undefined;
+}
+/**
+ * Validates `app`, `filePath`, and disallowed extra fields for OPEN_FILE.
+ */
+function openFileActionArgsError(a) {
+    const app = a.app.trim();
+    if (!app) {
+        return "open_file requires non-empty 'app'";
+    }
+    if (utf8.encode(app).length > 256) {
+        return "open_file 'app' exceeds max 256 bytes";
+    }
+    for (const ch of app) {
+        const cp = ch.codePointAt(0);
+        if (cp === undefined ||
+            cp < 0x20 ||
+            cp === 0x7f ||
+            (cp >= 0x80 && cp <= 0x9f)) {
+            return "open_file 'app' must not contain control characters";
+        }
+    }
+    const pathErr = openFilePathError(a.filePath);
+    if (pathErr) {
+        return pathErr;
+    }
+    if (a.ref !== '' ||
+        a.windowId !== 0 ||
+        a.hasPoint ||
+        a.xPoints !== 0 ||
+        a.yPoints !== 0 ||
+        a.toXPoints !== 0 ||
+        a.toYPoints !== 0 ||
+        a.text !== '' ||
+        a.keys !== '' ||
+        a.scrollDx !== 0 ||
+        a.scrollDy !== 0 ||
+        a.waitMs !== 0 ||
+        a.confirm ||
+        a.includeMenubar ||
+        a.modifiers.length > 0 ||
+        a.viaPoints.length > 0 ||
+        a.holdMs > 0 ||
+        a.expectedWindowWidthPoints !== 0 ||
+        a.expectedWindowHeightPoints !== 0 ||
+        a.visualHint !== undefined ||
+        (a.menuPath?.length ?? 0) > 0) {
+        return "open_file only accepts 'app' and 'file_path'";
+    }
+    return undefined;
+}
+/**
+ * Mirrors BrowserPolicy.swift + Confinement.swift (lowercased) so Layer 2
+ * denies browser and hard-denied targets on MENU / `app.menu` fail-closed
+ * before dispatch, in addition to Layer 1's live-process confinement checks.
+ */
+const MENU_DENIED_BUNDLE_IDS = new Set([
+    // Browsers (BrowserPolicy.swift `browserBundleIds`).
+    'ai.perplexity.comet',
+    'app.zen-browser.zen',
+    'com.apple.safari',
+    'com.apple.safaritechnologypreview',
+    'com.brave.browser',
+    'com.duckduckgo.macos.browser',
+    'com.google.chrome',
+    'com.google.chrome.beta',
+    'com.google.chrome.canary',
+    'com.google.chrome.dev',
+    'com.google.chrome.for.testing',
+    'com.kagi.kagimacos',
+    'com.kagi.orion',
+    'com.microsoft.edgemac',
+    'com.openai.atlas',
+    'com.operasoftware.opera',
+    'com.sigmaos.sigmaos.macos',
+    'com.vivaldi.vivaldi',
+    'company.thebrowser.browser',
+    'company.thebrowser.dia',
+    'org.chromium.chromium',
+    'org.mozilla.firefox',
+    'org.mozilla.firefoxdeveloperedition',
+    'org.mozilla.nightly',
+    'org.mozilla.zen',
+    'org.torproject.torbrowser',
+    // Hard-denied apps (Confinement.swift `denyBundleIds`).
+    'com.apple.keychainaccess',
+    'com.apple.passwords',
+    'com.1password.1password',
+    'com.agilebits.onepassword7',
+    'com.bitwarden.desktop',
+    'com.dashlane.dashlane',
+    'com.dashlane.dashlanephonefinal',
+    'com.lastpass.lastpass',
+    'com.lastpass.lastpassmacdesktop',
+    'com.keepersecurity.passwordmanager',
+    'com.apple.terminal',
+    'com.googlecode.iterm2',
+    'dev.warp.warp-stable',
+    'com.mitchellh.ghostty',
+    'net.kovidgoyal.kitty',
+    'org.alacritty',
+    'com.github.wez.wezterm',
+    'co.zeit.hyper',
+    'com.apple.scripteditor2',
+    'com.apple.automator',
+    'com.apple.shortcuts',
+    'com.apple.dt.xcode',
+    'com.microsoft.vscode',
+    'com.microsoft.vscodeinsiders',
+    'com.google.android.studio',
+    'dev.zed.zed',
+    'com.todesktop.230313mzl4w4u92',
+    'com.exafunction.windsurf',
+    'com.google.antigravity',
+    'com.google.antigravity.insiders',
+    'com.google.antigravity.dev',
+    'com.google.antigravity.companion',
+    'com.google.jetski',
+    'com.github.electron',
+    'com.apple.systempreferences',
+    'com.apple.securityagent',
+    'com.apple.loginwindow',
+    'com.apple.usernotificationcenter',
+    'com.apple.coreservices.uiagent',
+    'com.apple.installer',
+]);
+const MENU_DENIED_BUNDLE_PREFIXES = [
+    'com.brave.browser.',
+    'com.google.chrome.',
+    'com.microsoft.edgemac.',
+    'com.operasoftware.opera',
+    'com.vivaldi.vivaldi.',
+    'org.mozilla.firefox.',
+    'com.apple.safari.webapp.',
+    'com.apple.safaritechnologypreview.webapp.',
+    'com.kagi.kagimacos.webapp.',
+    'com.kagi.orion.webapp.',
+    'org.chromium.chromium.app.',
+    'com.google.antigravity',
+    'com.google.jetski',
+];
+/**
+ * Returns the canonical lowercased bundle ID when `app` names a browser or
+ * hard-denied bundle ID/prefix refused by MENU / `app.menu`; else undefined.
+ */
+function deniedMenuBundleId(app) {
+    const lower = app.trim().toLowerCase();
+    if (!lower) {
+        return undefined;
+    }
+    if (MENU_DENIED_BUNDLE_IDS.has(lower) ||
+        MENU_DENIED_BUNDLE_PREFIXES.some((p) => lower.startsWith(p))) {
+        return lower;
+    }
+    return undefined;
+}
+/**
+ * Validates and trims `menu_path` for MENU / `app.menu(path)`: 2..8 strings,
+ * each 1..128 UTF-8 bytes after trim, valid Unicode scalars, and no NUL or
+ * control characters (`< 0x20` or `0x7f`).
+ */
+function normalizeMenuPath(menuPath) {
+    if (menuPath.length < exports.MIN_MENU_PATH_ITEMS ||
+        menuPath.length > exports.MAX_MENU_PATH_ITEMS) {
+        return {
+            error: `ax_menu menu_path must contain ${exports.MIN_MENU_PATH_ITEMS}..${exports.MAX_MENU_PATH_ITEMS} items (got ${menuPath.length})`,
+        };
+    }
+    const path = [];
+    for (let i = 0; i < menuPath.length; i++) {
+        const raw = menuPath[i];
+        if (typeof raw !== 'string') {
+            return { error: `ax_menu menu_path[${i}] must be a string` };
+        }
+        for (let j = 0; j < raw.length; j++) {
+            const cu = raw.charCodeAt(j);
+            if (cu < 0x20 || cu === 0x7f) {
+                return {
+                    error: `ax_menu menu_path[${i}] must not contain NUL or control characters`,
+                };
+            }
+            if (cu >= 0xd800 && cu <= 0xdbff) {
+                const next = j + 1 < raw.length ? raw.charCodeAt(j + 1) : 0;
+                if (next < 0xdc00 || next > 0xdfff) {
+                    return {
+                        error: `ax_menu menu_path[${i}] must contain valid Unicode scalars`,
+                    };
+                }
+                j++;
+            }
+            else if (cu >= 0xdc00 && cu <= 0xdfff) {
+                return {
+                    error: `ax_menu menu_path[${i}] must contain valid Unicode scalars`,
+                };
+            }
+        }
+        const trimmed = raw.trim();
+        if (!trimmed) {
+            return { error: `ax_menu menu_path[${i}] must be non-empty after trim` };
+        }
+        if (utf8.encode(trimmed).length > exports.MAX_MENU_ITEM_BYTES) {
+            return {
+                error: `ax_menu menu_path[${i}] exceeds max ${exports.MAX_MENU_ITEM_BYTES} UTF-8 bytes`,
+            };
+        }
+        path.push(trimmed);
+    }
+    return { path };
+}
+/**
+ * Validates `app`, `menuPath`, and disallowed extra fields for MENU.
+ */
+function menuActionArgsError(a) {
+    for (let i = 0; i < a.app.length; i++) {
+        const cu = a.app.charCodeAt(i);
+        if (cu < 0x20 || cu === 0x7f || (cu >= 0x80 && cu <= 0x9f)) {
+            return "ax_menu 'app' must not contain control characters";
+        }
+    }
+    const app = a.app.trim();
+    if (!app) {
+        return "ax_menu requires non-empty 'app'";
+    }
+    if (utf8.encode(app).length > 256) {
+        return "ax_menu 'app' exceeds max 256 bytes";
+    }
+    const norm = normalizeMenuPath(a.menuPath);
+    if ('error' in norm) {
+        return norm.error;
+    }
+    if (a.hasPoint ||
+        a.xPoints !== 0 ||
+        a.yPoints !== 0 ||
+        a.toXPoints !== 0 ||
+        a.toYPoints !== 0 ||
+        a.modifiers.length > 0 ||
+        a.text !== '' ||
+        a.keys !== '' ||
+        a.scrollDx !== 0 ||
+        a.scrollDy !== 0 ||
+        a.waitMs !== 0 ||
+        a.ref !== '' ||
+        a.confirm ||
+        a.includeMenubar ||
+        a.windowId !== 0 ||
+        a.visualHint !== undefined ||
+        a.expectedWindowWidthPoints !== 0 ||
+        a.expectedWindowHeightPoints !== 0 ||
+        a.viaPoints.length > 0 ||
+        a.holdMs !== 0 ||
+        a.filePath !== '') {
+        return "ax_menu only accepts 'app' and 'menu_path'";
+    }
+    return undefined;
+}
+/**
+ * Validates `text` for AX_TYPE: non-empty valid Unicode scalars, at most
+ * {@link MAX_AX_TYPE_RUNES} runes, and no ASCII/Unicode control characters
+ * (including `\n`, `\r`, `\t`). Undefined when valid.
+ */
+function axTypeTextError(text) {
+    if (!text) {
+        return 'ax_type requires non-empty text';
+    }
+    let count = 0;
+    for (const ch of text) {
+        count++;
+        if (count > exports.MAX_AX_TYPE_RUNES) {
+            return `text has more than ${exports.MAX_AX_TYPE_RUNES} characters (max ${exports.MAX_AX_TYPE_RUNES} per ax_type action)`;
+        }
+        const cp = ch.codePointAt(0);
+        if (cp === undefined || (cp >= 0xd800 && cp <= 0xdfff)) {
+            return 'ax_type text must contain valid Unicode scalars';
+        }
+        if (cp < 0x20 || cp === 0x7f || (cp >= 0x80 && cp <= 0x9f)) {
+            return 'ax_type text must not contain control characters (such as \\n, \\r, or \\t); use ax_key for return, tab, or escape';
+        }
+    }
+    return undefined;
+}
+/**
+ * Validates hybrid targeting for AX_KEY (`ref` XOR `app`, optional `windowId`
+ * only with `app`, optional `visualHint` only with `ref`, non-empty `keys`).
+ */
+function axKeyActionArgsError(a) {
+    if (a.keys.trim() === '') {
+        return "ax_key requires non-empty 'keys'";
+    }
+    const hasRef = a.ref.trim() !== '';
+    const hasApp = a.app.trim() !== '';
+    if (hasRef && hasApp) {
+        return "ax_key accepts either 'ref' or 'app', not both";
+    }
+    if (!hasRef && !hasApp) {
+        return "ax_key requires 'ref' or 'app'";
+    }
+    if (a.windowId < 0) {
+        return "ax_key requires non-negative 'window_id'";
+    }
+    if (hasRef && a.windowId !== 0) {
+        return "ax_key does not take 'window_id' when 'ref' is set";
+    }
+    if (!hasRef && a.visualHint) {
+        return "'visual_hint' is only valid when 'ref' is set";
+    }
+    return undefined;
+}
+/**
+ * Validates hybrid targeting + text for AX_TYPE (`ref` XOR `app`, optional
+ * `windowId` only with `app`, optional `visualHint` only with `ref`).
+ */
+function axTypeActionArgsError(a) {
+    const textErr = axTypeTextError(a.text);
+    if (textErr) {
+        return textErr;
+    }
+    const hasRef = a.ref.trim() !== '';
+    const hasApp = a.app.trim() !== '';
+    if (hasRef && hasApp) {
+        return "ax_type accepts either 'ref' or 'app', not both";
+    }
+    if (!hasRef && !hasApp) {
+        return "ax_type requires 'ref' or 'app'";
+    }
+    if (a.windowId < 0) {
+        return "ax_type requires non-negative 'window_id'";
+    }
+    if (hasRef && a.windowId !== 0) {
+        return "ax_type does not take 'window_id' when 'ref' is set";
+    }
+    if (!hasRef && a.visualHint) {
+        return "'visual_hint' is only valid when 'ref' is set";
+    }
+    return undefined;
+}
+/**
+ * Whether `a` is a window-scoped pointer action eligible for background-first
+ * routing when `ComputerHello.background_window_pointer` is active.
+ */
+function isBackgroundWindowPointerAction(a) {
+    if (!(a.windowId > 0)) {
+        return false;
+    }
+    switch (a.type) {
+        case computer_payload_pb_1.ComputerActionType.CLICK:
+        case computer_payload_pb_1.ComputerActionType.DOUBLE_CLICK:
+        case computer_payload_pb_1.ComputerActionType.TRIPLE_CLICK:
+        case computer_payload_pb_1.ComputerActionType.RIGHT_CLICK:
+        case computer_payload_pb_1.ComputerActionType.MIDDLE_CLICK:
+        case computer_payload_pb_1.ComputerActionType.DRAG:
+            return true;
+        case computer_payload_pb_1.ComputerActionType.MOVE:
+        case computer_payload_pb_1.ComputerActionType.SCROLL:
+            return a.hasPoint;
+        default:
+            return false;
+    }
+}
+/**
  * Foreground actions take over the screen, cursor or keyboard (and so need
  * control_desktop consent and arm takeover detection): FOCUS_APP, the pointer
- * actions, TYPE, KEY, SCROLL and SCREENSHOT. Background actions work through
- * an app's accessibility tree and window capture. WAIT is neutral. Any other
+ * actions, TYPE, KEY, SCROLL, SCREENSHOT and CLICK_REF. Background actions work through
+ * an app's accessibility tree and window capture. When `bgWindowPointer` is
+ * true (`ComputerHello.background_window_pointer`), window-scoped pointer ops
+ * (`window_id > 0`) are background-eligible too. WAIT is neutral. Any other
  * type (unspecified, or one this layer doesn't know) counts as foreground, so
  * it can only arm. The language server's computeriface uses the same table.
  */
-function isForegroundAction(a) {
-    return a.type !== computer_payload_pb_1.ComputerActionType.WAIT && !isBackgroundAction(a);
+function isForegroundAction(a, bgWindowPointer = false) {
+    return (a.type !== computer_payload_pb_1.ComputerActionType.WAIT &&
+        !isBackgroundAction(a, bgWindowPointer));
 }
 /** See {@link isForegroundAction}. */
-function isBackgroundAction(a) {
+function isBackgroundAction(a, bgWindowPointer = false) {
     switch (a.type) {
         case computer_payload_pb_1.ComputerActionType.BIND_APP:
+        case computer_payload_pb_1.ComputerActionType.OPEN_FILE:
+        case computer_payload_pb_1.ComputerActionType.MENU:
         case computer_payload_pb_1.ComputerActionType.AX_SNAPSHOT:
         case computer_payload_pb_1.ComputerActionType.AX_PRESS:
         case computer_payload_pb_1.ComputerActionType.AX_SET_VALUE:
         case computer_payload_pb_1.ComputerActionType.AX_SELECT:
         case computer_payload_pb_1.ComputerActionType.AX_SCROLL:
+        case computer_payload_pb_1.ComputerActionType.AX_KEY:
+        case computer_payload_pb_1.ComputerActionType.AX_TYPE:
         case computer_payload_pb_1.ComputerActionType.WINDOW_SCREENSHOT:
             return true;
         default:
-            return false;
+            return bgWindowPointer && isBackgroundWindowPointerAction(a);
     }
 }
 /**
@@ -324,16 +762,17 @@ function isBackgroundAction(a) {
  * `foreground` bit OR any foreground action here (a disagreement can only
  * arm, never disarm).
  */
-function isForegroundBatch(req) {
-    return req.foreground || req.actions.some(isForegroundAction);
+function isForegroundBatch(req, bgWindowPointer = false) {
+    return (req.foreground ||
+        req.actions.some((a) => isForegroundAction(a, bgWindowPointer)));
 }
 /** Whether the batch has any background action. */
-function hasBackgroundAction(req) {
-    return req.actions.some(isBackgroundAction);
+function hasBackgroundAction(req, bgWindowPointer = false) {
+    return req.actions.some((a) => isBackgroundAction(a, bgWindowPointer));
 }
 /** The confinement level the batch needs from the surface. */
-function requiredConfinement(req) {
-    return hasBackgroundAction(req)
+function requiredConfinement(req, bgWindowPointer = false) {
+    return hasBackgroundAction(req, bgWindowPointer)
         ? exports.BACKGROUND_CONFINEMENT_VERSION
         : exports.FOREGROUND_CONFINEMENT_VERSION;
 }
@@ -378,12 +817,25 @@ function toProtoWindowGeometry(appId, w) {
  * WAIT and unknown types.
  */
 function driverCallFor(a) {
-    const mods = { modifiers: [...a.modifiers] };
+    // Window-scoped coordinates (Hello window_coordinates): window_id on a
+    // pointer action makes its points window points of that window.
+    const win = a.windowId > 0
+        ? {
+            window: {
+                id: a.windowId,
+                appId: a.app,
+                expectedWidth: a.expectedWindowWidthPoints,
+                expectedHeight: a.expectedWindowHeightPoints,
+            },
+        }
+        : {};
+    const mods = { modifiers: [...a.modifiers], ...win };
+    const hold = a.holdMs > 0 ? { holdMs: a.holdMs } : {};
     switch (a.type) {
         case computer_payload_pb_1.ComputerActionType.CLICK:
             return {
                 kind: 'mouse',
-                action: { type: 'click', x: a.xPoints, y: a.yPoints, ...mods },
+                action: { type: 'click', x: a.xPoints, y: a.yPoints, ...hold, ...mods },
             };
         case computer_payload_pb_1.ComputerActionType.DOUBLE_CLICK:
             return {
@@ -393,6 +845,17 @@ function driverCallFor(a) {
                     x: a.xPoints,
                     y: a.yPoints,
                     clickCount: 2,
+                    ...mods,
+                },
+            };
+        case computer_payload_pb_1.ComputerActionType.TRIPLE_CLICK:
+            return {
+                kind: 'mouse',
+                action: {
+                    type: 'click',
+                    x: a.xPoints,
+                    y: a.yPoints,
+                    clickCount: 3,
                     ...mods,
                 },
             };
@@ -407,10 +870,30 @@ function driverCallFor(a) {
                     ...mods,
                 },
             };
+        case computer_payload_pb_1.ComputerActionType.MIDDLE_CLICK:
+            return {
+                kind: 'mouse',
+                action: {
+                    type: 'click',
+                    x: a.xPoints,
+                    y: a.yPoints,
+                    button: 'middle',
+                    ...mods,
+                },
+            };
         case computer_payload_pb_1.ComputerActionType.MOVE:
             return {
                 kind: 'mouse',
-                action: { type: 'move', x: a.xPoints, y: a.yPoints },
+                action: {
+                    type: 'move',
+                    x: a.xPoints,
+                    y: a.yPoints,
+                    ...(a.windowId > 0 && a.modifiers.length
+                        ? { modifiers: [...a.modifiers] }
+                        : {}),
+                    ...hold,
+                    ...win,
+                },
             };
         case computer_payload_pb_1.ComputerActionType.DRAG:
             return {
@@ -421,6 +904,15 @@ function driverCallFor(a) {
                     y: a.yPoints,
                     toX: a.toXPoints,
                     toY: a.toYPoints,
+                    ...(a.viaPoints.length
+                        ? {
+                            viaPoints: a.viaPoints.map((pt) => ({
+                                x: pt.xPoints,
+                                y: pt.yPoints,
+                            })),
+                        }
+                        : {}),
+                    ...hold,
                     ...mods,
                 },
             };
@@ -446,6 +938,16 @@ function driverCallFor(a) {
             return { kind: 'focusApp', app: a.app };
         case computer_payload_pb_1.ComputerActionType.BIND_APP:
             return { kind: 'bindApp', app: a.app };
+        case computer_payload_pb_1.ComputerActionType.OPEN_FILE:
+            return { kind: 'openFile', app: a.app, filePath: a.filePath };
+        case computer_payload_pb_1.ComputerActionType.MENU: {
+            const norm = normalizeMenuPath(a.menuPath);
+            return {
+                kind: 'axMenu',
+                app: a.app.trim(),
+                menuPath: 'path' in norm ? norm.path : [...a.menuPath],
+            };
+        }
         case computer_payload_pb_1.ComputerActionType.AX_SNAPSHOT: {
             const call = {
                 kind: 'axSnapshot',
@@ -459,6 +961,8 @@ function driverCallFor(a) {
         }
         case computer_payload_pb_1.ComputerActionType.AX_PRESS:
             return { kind: 'axPress', ref: a.ref };
+        case computer_payload_pb_1.ComputerActionType.CLICK_REF:
+            return { kind: 'axPress', ref: a.ref, clickRef: true };
         case computer_payload_pb_1.ComputerActionType.AX_SET_VALUE:
             return { kind: 'axSetValue', ref: a.ref, text: a.text, confirm: a.confirm };
         case computer_payload_pb_1.ComputerActionType.AX_SELECT:
@@ -470,6 +974,36 @@ function driverCallFor(a) {
                 deltaXLines: clamp(a.scrollDx, -exports.MAX_SCROLL_LINES, exports.MAX_SCROLL_LINES),
                 deltaYLines: clamp(a.scrollDy, -exports.MAX_SCROLL_LINES, exports.MAX_SCROLL_LINES),
             };
+        case computer_payload_pb_1.ComputerActionType.AX_KEY: {
+            const call = {
+                kind: 'axKey',
+                ref: a.ref,
+                keys: a.keys,
+            };
+            if (a.app) {
+                call.appId = a.app;
+            }
+            if (a.windowId) {
+                call.windowId = a.windowId;
+            }
+            return call;
+        }
+        case computer_payload_pb_1.ComputerActionType.AX_TYPE: {
+            const call = {
+                kind: 'axType',
+                text: a.text,
+            };
+            if (a.ref) {
+                call.ref = a.ref;
+            }
+            if (a.app) {
+                call.appId = a.app;
+            }
+            if (a.windowId) {
+                call.windowId = a.windowId;
+            }
+            return call;
+        }
         case computer_payload_pb_1.ComputerActionType.WINDOW_SCREENSHOT: {
             const call = {
                 kind: 'windowScreenshot',

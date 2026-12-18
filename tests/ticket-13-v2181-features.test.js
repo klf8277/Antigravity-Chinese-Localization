@@ -307,7 +307,7 @@ check('词典: WSL Distros', translateString('WSL Distros'), 'WSL 发行版');
 check('词典: Security', translateString('Security'), '安全');
 check('词典: Allow once', translateString('Allow once'), '允许一次');
 check('词典: Always allow in this project', translateString('Always allow in this project'), '在此项目中始终允许');
-check('词典: Standard sandbox', translateString('Standard sandbox'), '标准沙箱');
+check('词典: Standard sandbox', translateString('Standard sandbox'), '标准沙盒');
 check('词典: Full access', translateString('Full access'), '完全访问');
 check('词典: Read-only access', translateString('Read-only access'), '只读访问');
 check('词典: Workspace only', translateString('Workspace only'), '仅工作区');
@@ -319,7 +319,7 @@ check('词典: Reload customizations', translateString('Reload customizations'),
 check('词典: Google Cloud Project', translateString('Google Cloud Project'), 'Google Cloud 项目');
 check('词典: Select a Google Cloud Project', translateString('Select a Google Cloud Project'), '选择 Google Cloud 项目');
 check('词典: No Google Cloud project selected', translateString('No Google Cloud project selected'), '未选择 Google Cloud 项目');
-check('词典: Switch Account', translateString('Switch Account'), '切换账号');
+check('词典: Switch Account', translateString('Switch Account'), '切换账户');
 check('词典: Enterprise License', translateString('Enterprise License'), '企业许可证');
 check('词典: Personal License', translateString('Personal License'), '个人许可证');
 check('词典: Free tier', translateString('Free tier'), '免费层级');

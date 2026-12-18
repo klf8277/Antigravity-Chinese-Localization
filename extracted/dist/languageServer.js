@@ -51,7 +51,6 @@ exports.startLanguageServer = startLanguageServer;
 exports.setIntentionalTermination = setIntentionalTermination;
 exports.startAndMonitorLanguageServer = startAndMonitorLanguageServer;
 exports.killLanguageServer = killLanguageServer;
-exports.setupLocalCertTrust = setupLocalCertTrust;
 const child_process_1 = require("child_process");
 const electron_1 = require("electron");
 const fs = __importStar(require("fs"));
@@ -113,8 +112,8 @@ function getLsCL() {
         });
     });
 }
-// Pattern: "listening on <proto> port at <N> for HTTP or HTTPS"
-const PORT_PATTERN = /listening on \w+ port at (\d+) for HTTP(S)?\b/i;
+// Pattern: "listening on <proto> port at <N> for HTTP" (not HTTPS)
+const HTTP_PORT_PATTERN = /listening on \w+ port at (\d+) for HTTP\b(?!S)/i;
 // Pattern: OAuth authorization URL
 const AUTH_URL_PATTERN = /https:\/\/accounts\.google\.com\/o\/oauth2\/auth\S+/;
 // Pattern: URL the LS asks the host to open (printed instead of opening a
@@ -149,7 +148,7 @@ function getLsPort() {
 function getLsCsrfToken() {
     return (0, authBootstrap_1.getActiveLsCsrfToken)();
 }
-/** Returns the base URL (e.g. `https://127.0.0.1:54321`) of the active language server, if running. */
+/** Returns the base URL (e.g. `http://127.0.0.1:54321`) of the active language server, if running. */
 function getLsBaseUrl() {
     return (0, authBootstrap_1.getActiveLsBaseUrl)();
 }
@@ -235,7 +234,19 @@ function prefetchShellEnv() {
  */
 async function startLanguageServer(port, csrf, options = {}) {
     const { headless, hostBridgeUrl, hostBridgeToken, wsl } = options;
-    const loginShellEnv = await shellEnvReads.take();
+    const [loginShellEnv, wslEnvExports] = await Promise.all([
+        shellEnvReads.take(),
+        wsl
+            ? (0, wsl_1.resolveWslServerEnvironment)({
+                distro: wsl.distro,
+                hostEnv: process.env,
+                loadDistroLoginEnv: wsl_1.loadWslLoginShellEnv,
+                resolveSystemProxy: typeof electron_1.session?.defaultSession?.resolveProxy === 'function'
+                    ? (url) => electron_1.session.defaultSession.resolveProxy(url)
+                    : undefined,
+            })
+            : Promise.resolve(''),
+    ]);
     if (_intentionalTermination) {
         throw new Error('Language server startup aborted during shutdown');
     }
@@ -248,7 +259,8 @@ async function startLanguageServer(port, csrf, options = {}) {
         const args = [
             ...(0, lsDefaults_1.baseLsArgs)({
                 ideVersion: electron_1.app.getVersion(),
-                httpsServerPort: port,
+                httpsServerPort: 0,
+                httpServerPort: port,
                 appDataDir: (0, paths_1.getAppDataDirName)(),
             }),
             '--enable_sidecars',
@@ -269,15 +281,23 @@ async function startLanguageServer(port, csrf, options = {}) {
             // --exit_on_stdin_close ties the LS lifetime to our stdin pipe
             args.push('--exit_on_stdin_close');
             spawnCmd = wsl_1.WSL_EXE;
-            spawnArgs = (0, wsl_1.wslShellArgs)(wsl.distro, `ANTIGRAVITY_VSCODE_HOST=1 exec "${wsl.binaryPath}" "$@"`, args);
+            const wslBootstrap = wslEnvExports
+                ? `eval "$${wsl_1.WSL_ENV_EXPORTS_VAR}"; unset ${wsl_1.WSL_ENV_EXPORTS_VAR}; ANTIGRAVITY_VSCODE_HOST=1 exec "${wsl.binaryPath}" "$@"`
+                : `ANTIGRAVITY_VSCODE_HOST=1 exec "${wsl.binaryPath}" "$@"`;
+            spawnArgs = (0, wsl_1.wslShellArgs)(wsl.distro, wslBootstrap, args);
         }
         // Electron apps don't inherit shell environment variables when they are not launched through the terminal.
         // We need to load the shell env explicitly so the language server can discover tools in the user's environment.
         const env = { ...process.env, ...loginShellEnv };
+        delete env[wsl_1.WSL_ENV_EXPORTS_VAR];
         env['ANTIGRAVITY_SERVER_CSRF_TOKEN'] = csrf;
         env['AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP'] = '1';
         if (wsl) {
             (0, authBootstrap_1.appendWslAuthEnvForwarding)(env);
+            if (wslEnvExports) {
+                env[wsl_1.WSL_ENV_EXPORTS_VAR] = wslEnvExports;
+                (0, authBootstrap_1.appendWslEnvForwarding)(env, `${wsl_1.WSL_ENV_EXPORTS_VAR}/u`);
+            }
         }
         if (electron_1.app.commandLine?.hasSwitch?.('remote-debugging-port')) {
             // Pass the path without reading it so LS discovers the opt-in debug port lazily.
@@ -364,11 +384,11 @@ async function startLanguageServer(port, csrf, options = {}) {
                 logStream.write(line + '\n');
             }
             if (!resolved) {
-                const m = PORT_PATTERN.exec(line);
-                if (m) {
+                const httpMatch = HTTP_PORT_PATTERN.exec(line);
+                if (httpMatch) {
                     resolved = true;
                     clearTimeout(timer);
-                    const actualPort = parseInt(m[1], 10);
+                    const actualPort = parseInt(httpMatch[1], 10);
                     (0, authBootstrap_1.setActiveLanguageServerAuth)({ port: actualPort, csrfToken: csrf });
                     resolve({
                         port: actualPort,
@@ -559,18 +579,4 @@ async function killLanguageServer() {
         _killLsPromise = null;
     });
     return _killLsPromise;
-}
-/**
- * Sets up certificate verification in Electron to trust local connections
- * (127.0.0.1 or localhost) used by the language server.
- */
-function setupLocalCertTrust() {
-    electron_1.session.defaultSession.setCertificateVerifyProc((request, callback) => {
-        if (request.hostname === '127.0.0.1' || request.hostname === 'localhost') {
-            callback(0); // Accept
-        }
-        else {
-            callback(-3); // Default validation
-        }
-    });
 }

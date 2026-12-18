@@ -7,6 +7,7 @@
  */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.FakeBackgroundComputerDriver = exports.FAKE_BOUND = exports.FAKE_WINDOW = exports.FakeComputerDriver = exports.FAKE_FOCUSED = exports.FAKE_PNG = exports.FAKE_DISPLAY = void 0;
+const appIdCodec_1 = require("../computer/appIdCodec");
 const driver_1 = require("./driver");
 /** The main display the fake reports unless a test changes it. */
 exports.FAKE_DISPLAY = {
@@ -35,6 +36,7 @@ const META_OPS = new Set([
     'arm_takeover',
     'abort',
     'clear_abort',
+    'resolve_apps',
 ]);
 /**
  * Records every call under the op names of the AGY Hub's helper protocol
@@ -56,12 +58,68 @@ class FakeComputerDriver {
         this.hooks = {};
         /** If set, this op blocks until abort(), then fails with USER_TAKEOVER. */
         this.gateOp = '';
+        /**
+         * P0-1B: ops the fake's Layer 1 gate stops (by op name) when a call asks
+         * for the gate; `force` gates any gated call with `forceGated`. An
+         * expect_fingerprint call runs only if it matches `liveFingerprint[op]`
+         * (default: the gated op's own fingerprint).
+         */
+        this.gated = {};
+        /** P0-1B: the surface honors the gate (describe's sensitiveGate). */
+        this.sensitiveGate = true;
+        /** Background keys (describe's backgroundKeys, AX_KEY). */
+        this.backgroundKeys = false;
+        /** Background Unicode typing (describe's backgroundType, AX_TYPE). */
+        this.backgroundType = false;
+        /** The ladder: describe's unsupportedReasons and foregroundStep. */
+        this.unsupportedReasons = false;
+        this.foregroundStep = false;
+        /** describe's windowCoordinates (window_id on pointer actions). */
+        this.windowCoordinates = false;
+        /** describe's backgroundWindowPointer (background window-scoped pointer ops). */
+        this.backgroundWindowPointer = false;
+        /** describe's backgroundPointerBatch (deferred background pointer batching). */
+        this.backgroundPointerBatch = false;
+        /** Foreground batch restores (describe's fgRestore, fgRestore()). */
+        this.fgRestoreOn = false;
+        /** DRAG intermediate waypoints (describe's dragWaypoints). */
+        this.dragWaypoints = false;
+        /** Extended window pointer ops (describe's extendedWindowPointer). */
+        this.extendedWindowPointer = false;
+        /** Background file opening (describe's backgroundOpenFile, OPEN_FILE). */
+        this.backgroundOpenFile = false;
+        /** Read-only pre-consent batch app lookup (describe's appPrecheck). */
+        this.appPrecheck = false;
+        /** Table for `resolveApps`: lowercased trimmed query -> resolution entry. */
+        this.resolveAppsTable = {};
+        /** Non-denied running `.regular` app candidates for `not_found` lookups. */
+        this.runningAppCandidates = [];
+        /** Background menu-bar invocation (describe's axMenu, MENU / app.menu). */
+        this.axMenuCap = false;
+        /** Number of non-blocking {@link prewarm} calls received. */
+        this.prewarmCalls = 0;
+        /** Whether {@link dispose} was called. */
+        this.disposed = false;
+        /** What fgRestore answers (the default: restored). */
+        this.fgRestoreResult = {
+            app: 'com.apple.TextEdit',
+            restoredFront: true,
+            restoredBundleId: 'com.apple.Terminal',
+            skipped: '',
+        };
+        this.liveFingerprint = {};
+        /** The gate mode of every gated call, in order (op, mode). */
+        this.gateCalls = [];
         this.armed = false;
         this.fenced = false;
         /** The actor every call carried, in call order (absent: none). */
         this.actors = [];
         this.inputListeners = new Set();
         this.executorListeners = new Set();
+        this.capabilityListeners = new Set();
+        this.windowBoundsListeners = new Set();
+        /** Optional live global mouse outcomes per op (e.g. click, drag, scroll). */
+        this.mouseOutcomes = {};
     }
     async describe() {
         this.record('describe', {});
@@ -76,7 +134,29 @@ class FakeComputerDriver {
             osVersion: 'macOS 15.8.1',
             executorVersion: '0.1.0',
             appConfinementVersion: this.confinement,
+            sensitiveGate: this.sensitiveGate,
+            ...(this.backgroundKeys ? { backgroundKeys: true } : {}),
+            ...(this.backgroundType ? { backgroundType: true } : {}),
+            ...(this.unsupportedReasons ? { unsupportedReasons: true } : {}),
+            ...(this.foregroundStep ? { foregroundStep: true } : {}),
+            ...(this.windowCoordinates ? { windowCoordinates: true } : {}),
+            ...(this.backgroundWindowPointer ? { backgroundWindowPointer: true } : {}),
+            ...(this.backgroundPointerBatch ? { backgroundPointerBatch: true } : {}),
+            ...(this.fgRestoreOn ? { fgRestore: true } : {}),
+            ...(this.dragWaypoints ? { dragWaypoints: true } : {}),
+            ...(this.extendedWindowPointer ? { extendedWindowPointer: true } : {}),
+            ...(this.backgroundOpenFile ? { backgroundOpenFile: true } : {}),
+            ...(this.appPrecheck ? { appPrecheck: true } : {}),
+            ...(this.axMenuCap ? { axMenu: true } : {}),
         };
+    }
+    prewarm() {
+        if (!this.disposed) {
+            this.prewarmCalls++;
+        }
+    }
+    dispose() {
+        this.disposed = true;
     }
     async capture(o) {
         this.noteActor('screenshot', o);
@@ -98,32 +178,79 @@ class FakeComputerDriver {
     async mouse(action, o) {
         let op = action.type;
         if (action.type === 'click') {
-            op =
-                action.button === 'right'
-                    ? 'right_click'
-                    : action.clickCount === 2
-                        ? 'double_click'
-                        : 'click';
+            if (action.button === 'right') {
+                op = 'right_click';
+            }
+            else if (action.button === 'middle') {
+                op = 'middle_click';
+            }
+            else if (action.clickCount === 3) {
+                op = 'triple_click';
+            }
+            else if (action.clickCount === 2) {
+                op = 'double_click';
+            }
+            else {
+                op = 'click';
+            }
         }
         this.noteActor(op, o);
-        await this.run(op, { ...action, policy: o.policy });
+        this.checkGate(op, o);
+        await this.run(op, {
+            ...action,
+            policy: o.policy,
+            ...(o.fgSession ? { fgSession: o.fgSession } : {}),
+            ...(o.backgroundOnly ? { backgroundOnly: true } : {}),
+            ...(o.forceForeground ? { forceForeground: true } : {}),
+            ...(o.batchVerify ? { batchVerify: o.batchVerify } : {}),
+        });
+        return this.mouseOutcomes[op];
     }
     async key(keys, o) {
         this.noteActor('key', o);
-        await this.run('key', { keys, policy: o.policy });
+        this.checkGate('key', o);
+        await this.run('key', {
+            keys,
+            policy: o.policy,
+            ...(o.fgSession ? { fgSession: o.fgSession } : {}),
+        });
     }
     async text(text, o) {
         this.noteActor('type', o);
-        await this.run('type', { text, policy: o.policy });
+        this.checkGate('type', o);
+        await this.run('type', {
+            text,
+            policy: o.policy,
+            ...(o.fgSession ? { fgSession: o.fgSession } : {}),
+        });
     }
     async focusApp(app, o) {
         this.noteActor('focus_app', o ?? {});
-        await this.run('focus_app', { app });
-        return { appId: exports.FAKE_FOCUSED.appId };
+        await this.run('focus_app', {
+            app,
+            ...(o?.fgSession ? { fgSession: o.fgSession } : {}),
+            ...(o?.noLaunch ? { noLaunch: true } : {}),
+            ...(o?.windowId ? { windowId: o.windowId } : {}),
+        });
+        return { appId: app.includes('.') ? app : exports.FAKE_FOCUSED.appId };
+    }
+    async fgRestore(session, o) {
+        if (!this.fgRestoreOn) {
+            return undefined;
+        }
+        this.noteActor('fg_restore', o ?? {});
+        this.record('fg_restore', {
+            session,
+            ...(o?.teardown ? { teardown: true } : {}),
+        });
+        return { ...this.fgRestoreResult };
     }
     async focused() {
         this.record('focused', {});
         return { ...exports.FAKE_FOCUSED, appName: 'Finder' };
+    }
+    multiAgent() {
+        return false;
     }
     abort(o) {
         this.record('abort', o?.actorId ? { actorId: o.actorId } : {});
@@ -154,6 +281,28 @@ class FakeComputerDriver {
             this.executorListeners.delete(listener);
         };
     }
+    onCapabilityChange(listener) {
+        this.capabilityListeners.add(listener);
+        return () => {
+            this.capabilityListeners.delete(listener);
+        };
+    }
+    emitCapabilityChange() {
+        for (const l of [...this.capabilityListeners]) {
+            l();
+        }
+    }
+    onWindowBoundsChange(listener) {
+        this.windowBoundsListeners.add(listener);
+        return () => {
+            this.windowBoundsListeners.delete(listener);
+        };
+    }
+    emitWindowBoundsChange(ev) {
+        for (const l of [...this.windowBoundsListeners]) {
+            l(ev);
+        }
+    }
     /** Simulates real user input (the surface fences itself first). */
     fireUserInput(reason = 'hid_input') {
         this.fenced = true;
@@ -178,6 +327,40 @@ class FakeComputerDriver {
             throw new Error(`no ${op} call`);
         }
         return c.args;
+    }
+    /** P0-1B: the fake's gate (see `gated`); throws when it stops the op. */
+    checkGate(op, o) {
+        const g = o.gate;
+        if (!g) {
+            return;
+        }
+        if (!this.sensitiveGate) {
+            // Like the Mac driver with an older helper: refused, never run.
+            throw new driver_1.ComputerDriverError('ACTION_FAILED', 'ACTION_FAILED: the desktop helper is too old to check sensitive actions', { reason: 'GATE_UNSUPPORTED' });
+        }
+        this.gateCalls.push({ op, gate: g });
+        if ('expectFingerprint' in g) {
+            const live = this.liveFingerprint[op] ??
+                this.gated[op]?.fingerprint ??
+                this.forceGated?.fingerprint;
+            if (live !== g.expectFingerprint) {
+                throw new driver_1.ComputerDriverError('SCREEN_CHANGED', 'SCREEN_CHANGED: what the user approved changed on screen');
+            }
+            return;
+        }
+        const l1 = this.gated[op];
+        const l1Fires = l1 !== undefined &&
+            (!g.hardOnly ||
+                Boolean(g.force) ||
+                l1.secureField ||
+                l1.tier !== 'standard');
+        const hit = l1Fires ? l1 : g.force ? this.forceGated : undefined;
+        if (hit) {
+            throw new driver_1.ComputerGatedError({
+                ...hit,
+                crop: hit.crop ? { ...hit.crop, png: hit.crop.png.slice() } : undefined,
+            });
+        }
     }
     noteActor(op, o) {
         this.actors.push(o?.actor ? { op, actor: { ...o.actor } } : { op });
@@ -227,10 +410,16 @@ class FakeBackgroundComputerDriver extends FakeComputerDriver {
     constructor() {
         super(...arguments);
         this.confinement = 3;
-        /** Whether it reports per-agent state (ComputerMultiAgentDriver). */
+        /** Whether it reports per-agent state (`multiAgent()`). */
         this.multi = true;
         /** notePreviewTarget calls, in order (not in `calls`: no surface op). */
         this.previewTargets = [];
+        /** P0-3B: alias_refs each snapshot was asked for, and the answers. */
+        this.aliasRefsSeen = [];
+        /** P0-3B: whether each ax_snapshot asked to pin the model baseline slot. */
+        this.pinBaselineSeen = [];
+        this.aliasMap = {};
+        this.snapshotTruncated = false;
         /** The text the next snapshots return. */
         this.snapshotText = 's1:e1 AXWindow "Untitled"\n  s1:e2 AXTextArea value=""';
         /** The app element actions report as the element's owner. */
@@ -245,6 +434,12 @@ class FakeBackgroundComputerDriver extends FakeComputerDriver {
             height: 24,
         };
         this.window = { ...exports.FAKE_WINDOW };
+        this.flushBgPointerBatch = async () => ({ flushed: false });
+        /** Default window details returned by {@link openFile}. */
+        this.openFileWindow = {
+            windowId: exports.FAKE_BOUND.pid > 0 ? 101 : 0,
+            windowTitle: 'Untitled',
+        };
         /** Display names resolveApp knows (bundle ids resolve to themselves). */
         this.appNames = {
             textedit: exports.FAKE_BOUND.appId,
@@ -256,8 +451,70 @@ class FakeBackgroundComputerDriver extends FakeComputerDriver {
     }
     async bindApp(app, o) {
         this.noteActor('bind_app', o);
-        await this.run('bind_app', { app });
+        await this.run('bind_app', {
+            app,
+            ...(o?.blockedAppIds?.length
+                ? { blockedAppIds: [...o.blockedAppIds] }
+                : {}),
+        });
         return { ...exports.FAKE_BOUND };
+    }
+    async openFile(app, filePath, o) {
+        this.noteActor('open_file', o);
+        const resolved = app.includes('.')
+            ? app
+            : (this.appNames[app.toLowerCase()] ?? exports.FAKE_BOUND.appId);
+        if (resolved.toLowerCase() === 'com.apple.finder') {
+            throw new driver_1.ComputerDriverError('APP_DENIED', 'APP_DENIED: com.apple.finder cannot be targeted by open_file', { appId: 'com.apple.finder' });
+        }
+        if (o.blockedAppIds?.some((id) => id.toLowerCase() === resolved.toLowerCase())) {
+            throw new driver_1.ComputerDriverError('APP_BLOCKED_BY_USER', `APP_BLOCKED_BY_USER: ${resolved} is blocked by user policy`, { appId: resolved });
+        }
+        if (!o.policy.allowedAppIds.some((id) => id.toLowerCase() === resolved.toLowerCase())) {
+            throw new driver_1.ComputerDriverError('APP_NOT_ALLOWED', `APP_NOT_ALLOWED: ${resolved} is not allowed in this conversation`, { appId: resolved });
+        }
+        await this.run('open_file', {
+            app,
+            filePath,
+            policy: o.policy,
+            ...(o.blockedAppIds?.length ? { blockedAppIds: [...o.blockedAppIds] } : {}),
+        });
+        const appName = resolved === exports.FAKE_BOUND.appId
+            ? exports.FAKE_BOUND.appName
+            : (0, appIdCodec_1.formatAppIdLabel)(app) || app;
+        return {
+            appId: resolved,
+            appName,
+            pid: exports.FAKE_BOUND.pid,
+            windowId: this.openFileWindow.windowId,
+            windowTitle: this.openFileWindow.windowTitle,
+        };
+    }
+    async axMenu(app, menuPath, o) {
+        this.noteActor('ax_menu', o);
+        const resolved = app.includes('.')
+            ? app
+            : (this.appNames[app.toLowerCase()] ?? exports.FAKE_BOUND.appId);
+        if (o.blockedAppIds?.some((id) => id.toLowerCase() === resolved.toLowerCase())) {
+            throw new driver_1.ComputerDriverError('APP_BLOCKED_BY_USER', `APP_BLOCKED_BY_USER: ${resolved} is blocked by user policy`, { appId: resolved });
+        }
+        if (!o.policy.allowedAppIds.some((id) => id.toLowerCase() === resolved.toLowerCase())) {
+            throw new driver_1.ComputerDriverError('APP_NOT_ALLOWED', `APP_NOT_ALLOWED: ${resolved} is not allowed in this conversation`, { appId: resolved });
+        }
+        const path = menuPath.map((s) => s.trim());
+        await this.run('ax_menu', {
+            app,
+            menuPath: path,
+            policy: o.policy,
+            ...(o.gate ? { gate: o.gate } : {}),
+            ...(o.blockedAppIds?.length ? { blockedAppIds: [...o.blockedAppIds] } : {}),
+        });
+        this.checkGate('ax_menu', o);
+        return {
+            appId: resolved,
+            selected: path[path.length - 1] ?? '',
+            path,
+        };
     }
     notePreviewTarget(appId, o) {
         this.previewTargets.push({
@@ -275,19 +532,27 @@ class FakeBackgroundComputerDriver extends FakeComputerDriver {
         if (o.windowId !== undefined) {
             args.windowId = o.windowId;
         }
+        if (o.aliasRefs) {
+            this.aliasRefsSeen.push([...o.aliasRefs]);
+        }
+        this.pinBaselineSeen.push(o.pinBaseline === true);
         this.noteActor('ax_snapshot', o);
         await this.run('ax_snapshot', args);
         return {
             text: this.snapshotText,
             epoch: 1,
             nodeCount: this.snapshotText.split('\n').length,
-            truncated: false,
+            truncated: this.snapshotTruncated,
             targetWindow: { ...this.window },
             appId: this.resolve(o.appId),
+            ...(o.aliasRefs?.length
+                ? { aliases: o.aliasRefs.map((r) => this.aliasMap[r] ?? '') }
+                : {}),
         };
     }
     async axPress(ref, o) {
         this.noteActor('ax_press', o);
+        this.checkGate('ax_press', o);
         await this.run('ax_press', { ref, policy: o.policy });
         return this.target();
     }
@@ -295,13 +560,78 @@ class FakeBackgroundComputerDriver extends FakeComputerDriver {
         this.record('resolve_app', { app });
         return app.includes('.') ? app : this.appNames[app.toLowerCase()];
     }
+    async resolveApps(apps, o) {
+        this.record('resolve_apps', {
+            apps: [...apps],
+            ...(o?.blockedAppIds ? { blockedAppIds: [...o.blockedAppIds] } : {}),
+        });
+        const blocked = new Set((o?.blockedAppIds ?? []).map((b) => b.toLowerCase()));
+        let sawNotFound = false;
+        const resolvedApps = apps.map((query) => {
+            const hit = this.resolveAppsTable[query.trim().toLowerCase()];
+            if (!hit) {
+                sawNotFound = true;
+                return {
+                    query,
+                    status: 'not_found',
+                    bundleId: '',
+                    appName: '',
+                };
+            }
+            const bundleId = hit.bundleId ?? '';
+            const status = hit.status === 'found' &&
+                bundleId &&
+                blocked.has(bundleId.toLowerCase())
+                ? 'blocked_by_user'
+                : hit.status;
+            if (status === 'not_found') {
+                sawNotFound = true;
+            }
+            return {
+                query,
+                status,
+                bundleId: status === 'not_found' ? '' : bundleId,
+                appName: status === 'not_found' ? '' : (hit.appName ?? ''),
+            };
+        });
+        const allowCands = o?.includeRunningCandidates === true;
+        const consented = o?.consentedBundleIds !== undefined
+            ? new Set(o.consentedBundleIds.map((b) => b.toLowerCase()))
+            : undefined;
+        const runningCandidates = sawNotFound && allowCands
+            ? this.runningAppCandidates
+                .filter((c) => !blocked.has(c.bundleId.toLowerCase()) &&
+                (consented === undefined ||
+                    consented.has(c.bundleId.toLowerCase())))
+                .slice(0, 5)
+            : [];
+        return { resolvedApps, runningCandidates };
+    }
     async clickRef(ref, o) {
         this.noteActor('click_ref', o);
-        await this.run('click_ref', { ref, policy: o.policy });
-        return this.target();
+        this.checkGate('click_ref', o);
+        await this.run('click_ref', {
+            ref,
+            policy: o.policy,
+            ...(o.restoreFront ? { restoreFront: true } : {}),
+            ...(o.fgSession ? { fgSession: o.fgSession } : {}),
+        });
+        const t = this.target();
+        return o.restoreFront
+            ? {
+                ...t,
+                foregroundStep: {
+                    app: t.appId,
+                    restoredFront: true,
+                    restoredBundleId: 'com.apple.Terminal',
+                    skipped: '',
+                },
+            }
+            : t;
     }
     async axSetValue(ref, text, o) {
         this.noteActor('ax_set_value', o);
+        this.checkGate('ax_set_value', o);
         await this.run('ax_set_value', {
             ref,
             text,
@@ -312,8 +642,34 @@ class FakeBackgroundComputerDriver extends FakeComputerDriver {
     }
     async axSelect(ref, o) {
         this.noteActor('ax_select', o);
+        this.checkGate('ax_select', o);
         await this.run('ax_select', { ref, policy: o.policy });
         return this.target();
+    }
+    async axKey(ref, keys, o) {
+        this.noteActor('ax_key', o);
+        this.checkGate('ax_key', o);
+        const args = { ref, keys, policy: o.policy };
+        if (o.app !== undefined) {
+            args['app'] = o.app;
+        }
+        if (o.windowId !== undefined) {
+            args['windowId'] = o.windowId;
+        }
+        await this.run('ax_key', args);
+        return this.target();
+    }
+    async axType(text, o) {
+        this.noteActor('ax_type', o);
+        this.checkGate('ax_type', o);
+        await this.run('ax_type', {
+            text,
+            ...(o.ref ? { ref: o.ref } : {}),
+            ...(o.app ? { app: o.app } : {}),
+            ...(o.windowId ? { windowId: o.windowId } : {}),
+            policy: o.policy,
+        });
+        return o.ref ? this.target() : { appId: this.resolve(o.app ?? '') };
     }
     async axScroll(ref, delta, o) {
         this.noteActor('ax_scroll', o);

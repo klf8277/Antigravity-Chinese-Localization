@@ -18,13 +18,21 @@ const computerActuatorHandler_1 = require("./computerActuatorHandler");
 function registerComputerActuator(o) {
     const handler = new computerActuatorHandler_1.ComputerActuatorHandler({
         driver: o.driver,
+        occludedFreezePolicy: o.occludedFreezePolicy,
         onState: o.onState,
         onStreamLost: o.onStreamLost,
+        onRunSettled: o.onRunSettled,
         onAgentActivity: o.onAgentActivity,
         initialHealth: o.initialHealth,
         maxConfinementVersion: o.maxConfinementVersion,
         script: o.script,
         scriptTimeoutMs: o.scriptTimeoutMs,
+        ...(o.confirmation ? { confirmation: o.confirmation } : {}),
+        ...(o.appPolicy ? { appPolicy: o.appPolicy } : {}),
+        ...(o.axDiff ? { axDiff: o.axDiff } : {}),
+        ...(o.isFgStageHeld ? { isFgStageHeld: o.isFgStageHeld } : {}),
+        ...(o.onBrowserDenied ? { onBrowserDenied: o.onBrowserDenied } : {}),
+        ...(o.onRootTurnIdle ? { onRootTurnIdle: o.onRootTurnIdle } : {}),
         log: o.log,
     });
     handler.register(o.client);
@@ -39,14 +47,28 @@ function registerComputerActuator(o) {
         stopAgent: (actorId) => {
             handler.stopAgent(actorId);
         },
+        takeOverAgent: (actorId) => {
+            handler.takeOverAgent(actorId);
+        },
         pauseAgent: (actorId) => {
             handler.pauseAgent(actorId);
         },
         resumeAgent: (actorId) => handler.resumeAgent(actorId),
         reportHealth: (health) => handler.reportHealth(health),
         refreshHello: () => handler.refreshHello(),
+        onAppPoliciesChanged: () => handler.onAppPoliciesChanged(),
+        onScreenLocked: () => handler.onScreenLocked(),
+        hasForegroundControl: () => handler.hasForegroundControl(),
+        releaseForeground: (actorId) => handler.releaseForeground(actorId),
         setEnabled: (on) => handler.setEnabled(on),
         state: () => handler.state(),
+        confirmations: {
+            get: (displayId, viewer) => {
+                const op = handler.parked.noteShown(displayId, viewer);
+                return op ? parkedView(op) : undefined;
+            },
+            record: (displayId, choice, viewer) => handler.parked.record(displayId, choice, viewer),
+        },
         dispose: async () => {
             if (timer !== undefined) {
                 clearInterval(timer);
@@ -55,4 +77,16 @@ function registerComputerActuator(o) {
             await handler.dispose();
         },
     };
+}
+function parkedView(op) {
+    const v = {
+        displayId: op.displayId,
+        receipt: { ...op.receipt },
+        canApprove: op.canApprove,
+        expiresAtMs: op.expiresAtMs,
+    };
+    if (op.crop) {
+        v.crop = { ...op.crop, png: op.crop.png.slice() };
+    }
+    return v;
 }

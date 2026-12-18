@@ -4,7 +4,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)" || exit 1
 export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
 
 node_is_usable() {
-  [ -n "$1" ] && [ -x "$1" ] && "$1" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 14 ? 0 : 1)' >/dev/null 2>&1
+  [ -n "$1" ] && [ -x "$1" ] && "$1" -e 'const [M, m] = process.versions.node.split(".").map(Number); process.exit((M > 18 || (M === 18 && m >= 18)) ? 0 : 1)' >/dev/null 2>&1
 }
 
 NODE_BIN="$(command -v node 2>/dev/null)"
@@ -22,7 +22,7 @@ fi
 
 echo 'Antigravity 一键更新与恢复汉化（macOS）'
 if ! node_is_usable "$NODE_BIN"; then
-  echo '需要 Node.js 14 或更新版本。请安装后重试，或按 README 手动替换同版本预制包。'
+  echo '需要 Node.js 18.18.0 或更新版本。请安装后重试，或按 README 手动替换同版本预制包。'
   read -r -p '按回车关闭…' _
   exit 1
 fi
@@ -48,14 +48,29 @@ case "$RESTORE_CODE" in
     echo '  xattr -cr "/Applications/Antigravity.app"'
     echo '必要时补充执行本地重签名（如遇权限不足请在命令前加 sudo）：'
     echo '  codesign --force --deep --sign - "/Applications/Antigravity.app"'
+    echo '若希望保留 Google 官方签名免改包运行，也可改用：'
+    echo "  \"$NODE_BIN\" \"$SCRIPT_DIR/localize.js\" --launch-signed"
     ;;
-  2) echo '版本不匹配，未覆盖客户端。请获取对应客户端版本的汉化包后重试。' ;;
+  2)
+    echo '版本不匹配，未覆盖客户端。请获取对应客户端版本的汉化包后重试。'
+    echo '提示：可改用官方原版免改包热注入模式（保留 Google 原版签名，无需等待新补丁）：'
+    echo "  \"$NODE_BIN\" \"$SCRIPT_DIR/localize.js\" --launch-signed"
+    read -r -p '输入 l 立即以 --launch-signed 模式启动汉化，其他输入退出：' launch_choice
+    case "$launch_choice" in
+      l|L)
+        "$NODE_BIN" "$SCRIPT_DIR/localize.js" --launch-signed
+        RESTORE_CODE=$?
+        ;;
+    esac
+    ;;
   *)
     echo '恢复失败。请检查上方错误、客户端路径和本地预制包是否完整。'
     echo '如在 Apple Silicon (arm64) 遇到“已损坏 / 无法打开”提示，可在终端执行：'
     echo '  xattr -cr "/Applications/Antigravity.app"'
     echo '必要时执行重签名：'
     echo '  codesign --force --deep --sign - "/Applications/Antigravity.app"'
+    echo '或使用保留 Google 官方签名的免改包启动模式：'
+    echo "  \"$NODE_BIN\" \"$SCRIPT_DIR/localize.js\" --launch-signed"
     ;;
 esac
 read -r -p '按回车关闭…' _

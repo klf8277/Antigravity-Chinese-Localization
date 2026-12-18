@@ -20,6 +20,12 @@ echo.
 if defined ANTIGRAVITY_FORCE_LEGACY goto USE_LEGACY_FLOW
 where node >nul 2>&1
 if errorlevel 1 goto USE_LEGACY_FLOW
+node -e "const [M,m]=process.versions.node.split('.').map(Number);process.exit((M>18||(M===18&&m>=18))?0:1)" >nul 2>&1
+if errorlevel 1 (
+  echo [提示] 检测到当前 Node.js 版本低于 18.18.0，自动切换至免环境离线安全模式...
+  echo.
+  goto USE_LEGACY_FLOW
+)
 goto USE_NODE_FLOW
 
 :USE_NODE_FLOW
@@ -46,7 +52,7 @@ echo =======================================================
 echo  [版本警告] 检测到官方更新与本地补丁版本不匹配
 echo =======================================================
 echo 为避免覆盖后软件白屏，本次已自动安全拦截。
-echo 请双击运行【双击运行汉化.bat】打开控制中心，下载对应最新版本的汉化包。
+echo 请双击运行【打开汉化控制中心.bat】打开控制中心，下载对应最新版本的汉化包。
 echo.
 if not defined ANTIGRAVITY_BATCH_NOPAUSE pause
 set "EXIT_CODE=2"
@@ -56,7 +62,7 @@ goto CLEANUP
 echo =======================================================
 echo  [失败] 恢复过程发生异常，请检查权限或路径配置。
 echo =======================================================
-echo 您也可以双击运行【双击运行汉化.bat】通过管理面板进行诊断与安装。
+echo 您也可以双击运行【打开汉化控制中心.bat】通过管理面板进行诊断与安装。
 echo.
 if not defined ANTIGRAVITY_BATCH_NOPAUSE pause
 if "%EXIT_CODE%"=="0" set "EXIT_CODE=1"
@@ -130,8 +136,10 @@ goto CLEANUP
 
 :LEGACY_NO_CLIENT
 echo [错误] 未在目标路径找到 Antigravity 客户端文件：
-echo %ASAR_FILE%
-echo 请安装 Node.js 后运行【双击运行汉化.bat】指定自定义安装路径。
+setlocal EnableDelayedExpansion
+echo(!ASAR_FILE!
+endlocal
+echo 请安装 Node.js 后运行【打开汉化控制中心.bat】指定自定义安装路径。
 echo.
 if not defined ANTIGRAVITY_BATCH_NOPAUSE pause
 set "EXIT_CODE=1"
@@ -147,7 +155,9 @@ goto CLEANUP
 
 :LEGACY_NO_READY
 echo [错误] 未找到本地就绪补丁包：
-echo %READY_FILE%
+setlocal EnableDelayedExpansion
+echo(!READY_FILE!
+endlocal
 echo 请确保已完整解压汉化包后再试。
 echo.
 if not defined ANTIGRAVITY_BATCH_NOPAUSE pause
@@ -170,7 +180,9 @@ if defined ANTIGRAVITY_BATCH_NOPAUSE (
 )
 set "OFFLINE_CHOICE="
 set /p "OFFLINE_CHOICE=输入 R 并回车可安全还原官方英文原版，直接按回车退出 [Enter/R]: "
-if defined OFFLINE_CHOICE if /I "%OFFLINE_CHOICE:"=%"=="R" goto LEGACY_RESTORE_FLOW
+if not defined OFFLINE_CHOICE goto LEGACY_ALREADY_EXIT
+if /I "%OFFLINE_CHOICE:"=%"=="R" goto LEGACY_RESTORE_FLOW
+:LEGACY_ALREADY_EXIT
 set "EXIT_CODE=0"
 goto CLEANUP
 
@@ -262,7 +274,9 @@ echo.
 echo =======================================================
 echo  [未找到备份] 客户端目录下未找到可用的官方原版备份 (app.asar.bak)
 echo =======================================================
-echo 目标目录：%TARGET_DIR%
+setlocal EnableDelayedExpansion
+echo(目标目录：!TARGET_DIR!
+endlocal
 echo 请直接重新下载并覆盖安装 Antigravity 官方安装包以恢复官方英文原版。
 echo.
 if not defined ANTIGRAVITY_BATCH_NOPAUSE pause
@@ -354,14 +368,15 @@ function Normalize-Ver([string]$Ver) {
 }
 
 function Has-ReparsePoint([string]$TargetPath) {
-  $curr = [System.IO.Path]::GetFullPath($TargetPath)
-  while ($true) {
-    if (-not (Test-Path -LiteralPath $curr)) { return $false }
-    $item = Get-Item -LiteralPath $curr -Force
-    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return $true }
-    $parent = [System.IO.Path]::GetDirectoryName($curr)
-    if ([string]::IsNullOrEmpty($parent) -or $parent -eq $curr) { break }
-    $curr = $parent
+  if ([string]::IsNullOrWhiteSpace($TargetPath) -or -not (Test-Path -LiteralPath $TargetPath)) { return $false }
+  $item = Get-Item -LiteralPath $TargetPath -Force
+  if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return $true }
+  if (-not $item.PSIsContainer) {
+    $parentDir = [System.IO.Path]::GetDirectoryName($item.FullName)
+    if (-not [string]::IsNullOrEmpty($parentDir) -and (Test-Path -LiteralPath $parentDir)) {
+      $dirItem = Get-Item -LiteralPath $parentDir -Force
+      if (($dirItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return $true }
+    }
   }
   return $false
 }
@@ -497,14 +512,17 @@ function Get-FileSha256Hex([string]$FilePath) {
 
 function Replace-FileSafely([string]$TempFile, [string]$DestFile) {
   if (Test-Path -LiteralPath $DestFile -PathType Leaf) {
-    try {
-      [System.IO.File]::Replace($TempFile, $DestFile, $null, $true)
-      return
-    } catch {
-      [System.IO.File]::Copy($TempFile, $DestFile, $true)
-      [System.IO.File]::Delete($TempFile)
-      return
+    $lastErr = $null
+    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+      try {
+        [System.IO.File]::Replace($TempFile, $DestFile, [System.Management.Automation.Language.NullString]::Value, $true)
+        return
+      } catch {
+        $lastErr = $_
+        if ($attempt -lt 2) { Start-Sleep -Milliseconds 200 }
+      }
     }
+    throw $lastErr
   } else {
     [System.IO.File]::Move($TempFile, $DestFile)
   }
@@ -525,7 +543,10 @@ function Find-MatchingOfficialBackup([string]$TargetDir, [string]$TargetNorm) {
   if (Test-Path -LiteralPath $primaryBak -PathType Leaf) {
     $candidates.Add((Get-Item -LiteralPath $primaryBak -Force))
   }
-  $extraBaks = Get-ChildItem -LiteralPath $TargetDir -Filter 'app.asar.bak.*' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending
+  $extraBaks = @(
+    Get-ChildItem -LiteralPath $TargetDir -Filter 'app.asar.backup-*' -File -ErrorAction SilentlyContinue
+    Get-ChildItem -LiteralPath $TargetDir -Filter 'app.asar.bak.*' -File -ErrorAction SilentlyContinue
+  ) | Sort-Object LastWriteTimeUtc -Descending
   foreach ($f in $extraBaks) {
     if ($f.Name -notlike '*.temp.*') {
       $candidates.Add($f)
@@ -638,6 +659,7 @@ if ($action -eq 'precheck') {
 }
 
 if ($action -eq 'install') {
+  if ((Has-ReparsePoint $asarFile) -or (Has-ReparsePoint $bakFile)) { exit 1 }
   $targetDir = [System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($asarFile))
   $token = "$PID.$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
   $bakTemp = Join-Path $targetDir "app.asar.temp.bak.$token"
@@ -652,8 +674,11 @@ if ($action -eq 'install') {
 
     if ($needRefreshBak) {
       if ($bakExists -and (-not $bakLocalized) -and (-not [string]::IsNullOrEmpty($bakNorm))) {
-        $archiveBak = Join-Path $targetDir "app.asar.bak.$bakVer.$(Get-Date -Format 'HHmmss')"
-        try { [System.IO.File]::Copy($bakFile, $archiveBak, $true) } catch {}
+        $safeVer = ($bakVer -replace '[^A-Za-z0-9._-]', '_' -replace '\.{2,}', '_').Trim('._')
+        if ($safeVer.Length -gt 48) { $safeVer = $safeVer.Substring(0, 48) }
+        if ([string]::IsNullOrEmpty($safeVer)) { $safeVer = 'old' }
+        $archiveBak = Join-Path $targetDir "app.asar.bak.$safeVer.$(Get-Date -Format 'HHmmss')"
+        try { [System.IO.File]::Copy($bakFile, $archiveBak, $false) } catch {}
       }
       [System.IO.File]::Copy($asarFile, $bakTemp, $true)
       if ((Get-FileSha256Hex $asarFile) -ne (Get-FileSha256Hex $bakTemp)) {

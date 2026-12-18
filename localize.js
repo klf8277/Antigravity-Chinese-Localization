@@ -1,7 +1,6 @@
 'use strict';
 
 const http = require('http');
-const https = require('https');
 const crypto = require('crypto');
 const os = require('os');
 const fs = require('fs');
@@ -12,7 +11,7 @@ const { createReleaseManager } = require('./release-manager');
 const { createPackageInstaller } = require('./package-installer');
 const { isAppRunningStrict, stopAntigravityProcesses } = require('./process-check');
 const { readAsarPackageVersion } = require('./asar-version');
-const { findValidOfficialBackup } = require('./src/backup-utils');
+const { findValidOfficialBackup, getAsarSha256Cached, baseClientVersion } = require('./src/backup-utils');
 const {
   httpError,
   isValidLoopbackHostHeader,
@@ -28,13 +27,15 @@ const {
   findAvailablePatch,
 } = require('./auto-restore');
 
-const CURRENT_VERSION = '2.35.2';
-const RELEASE_VERSION = '2.35.2'; // 补丁发版追踪号；CURRENT_VERSION 保持与目标客户端及 app.asar.ready 一致
+const CURRENT_VERSION = '2.42.0';
+const RELEASE_VERSION = '2.42.0'; // 补丁发版追踪号；CURRENT_VERSION 保持与目标客户端及 app.asar.ready 一致
 
 function compareVersions(v1, v2) {
   const parse = (v) => {
     const clean = String(v || '').trim().replace(/^[vV]/, '');
-    const [core, prerelease = ''] = clean.split('-', 2);
+    const dashIdx = clean.indexOf('-');
+    const core = dashIdx === -1 ? clean : clean.slice(0, dashIdx);
+    const prerelease = dashIdx === -1 ? '' : clean.slice(dashIdx + 1);
     const nums = core.split('.').map((n) => parseInt(n, 10) || 0);
     return { nums, prerelease };
   };
@@ -50,7 +51,25 @@ function compareVersions(v1, v2) {
   if (!p1.prerelease && p2.prerelease) return 1;
   if (p1.prerelease && !p2.prerelease) return -1;
   if (p1.prerelease && p2.prerelease && p1.prerelease !== p2.prerelease) {
-    return p1.prerelease > p2.prerelease ? 1 : -1;
+    const parts1 = p1.prerelease.split(/[.-]/);
+    const parts2 = p2.prerelease.split(/[.-]/);
+    const preLen = Math.max(parts1.length, parts2.length);
+    for (let i = 0; i < preLen; i++) {
+      if (parts1[i] === undefined) return -1;
+      if (parts2[i] === undefined) return 1;
+      if (parts1[i] === parts2[i]) continue;
+      const isNum1 = /^\d+$/.test(parts1[i]);
+      const isNum2 = /^\d+$/.test(parts2[i]);
+      if (isNum1 && isNum2) {
+        const n1 = Number(parts1[i]);
+        const n2 = Number(parts2[i]);
+        if (n1 !== n2) return n1 > n2 ? 1 : -1;
+      } else if (isNum1 !== isNum2) {
+        return isNum1 ? -1 : 1;
+      } else {
+        return parts1[i] > parts2[i] ? 1 : -1;
+      }
+    }
   }
   return 0;
 }
@@ -67,6 +86,7 @@ const writeLock = createAsyncWriteLock();
 const releaseManager = createReleaseManager({
   workspaceDir: WORKSPACE_DIR,
   securityToken: CSRF_TOKEN,
+  writeLock,
 });
 const packageInstaller = createPackageInstaller({
   workspaceDir: WORKSPACE_DIR,
@@ -80,14 +100,26 @@ const packageInstaller = createPackageInstaller({
 });
 
 let logs = [];
+let logSeq = 0;
+let logBaseSeq = 0;
+let logGeneration = Date.now() * 1000 + crypto.randomInt(0, 1000);
+
+function resetLogs() {
+  logs = [];
+  logBaseSeq = 0;
+  logSeq = 0;
+  logGeneration++;
+}
 
 function log(msg) {
   const time = new Date().toLocaleTimeString();
   const formatted = `[${time}] ${msg}`;
   if (logs.length >= MAX_LOGS) {
     logs.shift();
+    logBaseSeq++;
   }
   logs.push(formatted);
+  logSeq++;
   console.log(formatted);
 }
 
@@ -105,9 +137,13 @@ function getAsarCmd() {
   return `npx --yes ${ASAR_PACKAGE_SPEC}`;
 }
 
+const ASAR_PINNED_VERSION = ASAR_PACKAGE_SPEC.split('@').pop();
+
 function resolveCachedAsarCliJs() {
   try {
-    return require.resolve('@electron/asar/bin/asar.js');
+    if (require('@electron/asar/package.json').version === ASAR_PINNED_VERSION) {
+      return require.resolve('@electron/asar/bin/asar.js');
+    }
   } catch (_) {}
 
   const cacheRoots = [];
@@ -121,12 +157,55 @@ function resolveCachedAsarCliJs() {
     try {
       const dirs = fs.readdirSync(root);
       for (const d of dirs) {
-        const cliCandidate = path.join(root, d, 'node_modules', '@electron', 'asar', 'bin', 'asar.js');
-        if (fs.existsSync(cliCandidate)) {
-          return cliCandidate;
+        const pkgRoot = path.join(root, d, 'node_modules', '@electron', 'asar');
+        const cliCandidate = path.join(pkgRoot, 'bin', 'asar.js');
+        const pkgJsonPath = path.join(pkgRoot, 'package.json');
+        if (fs.existsSync(cliCandidate) && fs.existsSync(pkgJsonPath)) {
+          try {
+            const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
+            if (pkg && pkg.version === ASAR_PINNED_VERSION) {
+              return cliCandidate;
+            }
+          } catch (_) {}
         }
       }
     } catch (_) {}
+  }
+  return null;
+}
+
+function resolveNpxCliJs() {
+  const nodeDir = path.dirname(process.execPath);
+  const candidates = [
+    path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npx-cli.js'),
+    path.join(nodeDir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npx-cli.js'),
+  ];
+  if (process.platform === 'win32') {
+    if (process.env.APPDATA) {
+      candidates.push(path.join(process.env.APPDATA, 'npm', 'node_modules', 'npm', 'bin', 'npx-cli.js'));
+    }
+    if (process.env.ProgramFiles) {
+      candidates.push(path.join(process.env.ProgramFiles, 'nodejs', 'node_modules', 'npm', 'bin', 'npx-cli.js'));
+    }
+    try {
+      const whereOut = execFileSync('where.exe', ['npx.cmd'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 5000,
+      });
+      for (const line of String(whereOut).split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const binDir = path.dirname(trimmed);
+        candidates.push(path.join(binDir, 'node_modules', 'npm', 'bin', 'npx-cli.js'));
+        candidates.push(path.join(binDir, '..', 'node_modules', 'npm', 'bin', 'npx-cli.js'));
+      }
+    } catch (_) {}
+  }
+  for (const cand of candidates) {
+    if (fs.existsSync(cand)) {
+      return cand;
+    }
   }
   return null;
 }
@@ -142,29 +221,33 @@ function runAsarCli(asarArgs) {
     return;
   }
 
-  const nodeDir = path.dirname(process.execPath);
-  const npxCliCandidates = [
-    path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npx-cli.js'),
-    path.join(nodeDir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npx-cli.js'),
-  ];
-  for (const npxCli of npxCliCandidates) {
-    if (fs.existsSync(npxCli)) {
-      execFileSync(process.execPath, [npxCli, '--yes', ASAR_PACKAGE_SPEC, ...asarArgs], {
-        cwd: WORKSPACE_DIR,
-        stdio: 'pipe',
-        timeout: 180000,
-      });
-      return;
-    }
+  const npxCli = resolveNpxCliJs();
+  if (npxCli) {
+    execFileSync(process.execPath, [npxCli, '--yes', ASAR_PACKAGE_SPEC, ...asarArgs], {
+      cwd: WORKSPACE_DIR,
+      stdio: 'pipe',
+      timeout: 180000,
+    });
+    return;
   }
 
-  const npxBin = process.platform === 'win32' ? 'npx.cmd' : 'npx';
-  execFileSync(npxBin, ['--yes', ASAR_PACKAGE_SPEC, ...asarArgs], {
+  if (process.platform === 'win32') {
+    throw new Error('未找到可用的 @electron/asar 缓存或 npx-cli.js，已阻止不安全的 shell 兜底执行。请确认 Node.js / npm 安装完整。');
+  }
+
+  execFileSync('npx', ['--yes', ASAR_PACKAGE_SPEC, ...asarArgs], {
     cwd: WORKSPACE_DIR,
     stdio: 'pipe',
     timeout: 180000,
-    shell: process.platform === 'win32',
   });
+}
+
+function packAsar(extractDir, outputPath) {
+  const args = ['pack', extractDir, outputPath, '--unpack-dir', '**/chrome-devtools-mcp{,/**}'];
+  if (fs.existsSync(path.join(extractDir, 'icon.ico'))) {
+    args.push('--unpack', 'icon.ico');
+  }
+  runAsarCli(args);
 }
 
 // Check if Antigravity processes are running (delegates to unified strict process checker)
@@ -211,56 +294,62 @@ async function stopAndWaitAppExit(timeoutMs = 5000) {
 }
 
 function assertNotSymlinkOrJunction(targetPath, label = '目标路径') {
-  if (!fs.existsSync(targetPath)) return;
-  const st = fs.lstatSync(targetPath);
+  let st;
+  try {
+    st = fs.lstatSync(targetPath);
+  } catch (err) {
+    if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) return;
+    throw err;
+  }
   if (st.isSymbolicLink()) {
     throw httpError(`${label}不允许使用符号链接或目录联接: ${targetPath}`, 400);
   }
 }
 
-// 安全清理 Antigravity 客户端的渲染与编译缓存（不删除用户配置与账号）
-function cleanAppCache(username) {
-  log('正在扫描并安全清理 Antigravity 临时渲染与编译缓存...');
+function getCacheRootDirs(username = '') {
   const defaultUser = getHostUsername();
   const cleanUser = sanitizeSingleSegmentUsername(username, { allowEmpty: true });
   const user = cleanUser || defaultUser;
   const isDefaultUser = !cleanUser || cleanUser.toLowerCase() === defaultUser.toLowerCase();
-  let cacheRootDirs = [];
 
   if (process.platform === 'win32') {
     if (isDefaultUser && (process.env.APPDATA || process.env.LOCALAPPDATA)) {
       const roaming = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
       const local = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
-      cacheRootDirs = [
+      return [...new Set([
         path.join(roaming, 'Antigravity'),
         path.join(roaming, 'antigravity'),
         path.join(local, 'antigravity'),
-      ];
-    } else {
-      cacheRootDirs = [
-        path.join('C:\\Users', user, 'AppData', 'Roaming', 'Antigravity'),
-        path.join('C:\\Users', user, 'AppData', 'Roaming', 'antigravity'),
-        path.join('C:\\Users', user, 'AppData', 'Local', 'antigravity'),
-      ];
+      ])];
     }
-  } else if (process.platform === 'darwin') {
+    return [...new Set([
+      path.join('C:\\Users', user, 'AppData', 'Roaming', 'Antigravity'),
+      path.join('C:\\Users', user, 'AppData', 'Roaming', 'antigravity'),
+      path.join('C:\\Users', user, 'AppData', 'Local', 'antigravity'),
+    ])];
+  }
+  if (process.platform === 'darwin') {
     const homeBase = isDefaultUser ? os.homedir() : path.join('/Users', user);
-    cacheRootDirs = [
+    return [...new Set([
       path.join(homeBase, 'Library', 'Application Support', 'Antigravity'),
       path.join(homeBase, 'Library', 'Caches', 'com.google.antigravity'),
-    ];
-  } else {
-    const homeBase = isDefaultUser ? os.homedir() : path.join('/home', user);
-    cacheRootDirs = [
-      path.join(homeBase, '.config', 'Antigravity'),
-      path.join(homeBase, '.cache', 'antigravity'),
-    ];
+    ])];
   }
+  const homeBase = isDefaultUser ? os.homedir() : path.join('/home', user);
+  return [...new Set([
+    path.join(homeBase, '.config', 'Antigravity'),
+    path.join(homeBase, '.cache', 'antigravity'),
+  ])];
+}
 
-  const targetSubDirs = ['Cache', 'Code Cache', 'GPUCache', 'DawnGraphiteCache', 'DawnWebGPUCache', 'blob_storage'];
+const CACHE_TARGET_SUBDIRS = ['Cache', 'Code Cache', 'GPUCache', 'DawnGraphiteCache', 'DawnWebGPUCache', 'blob_storage'];
+
+// 安全清理 Antigravity 客户端的渲染与编译缓存（不删除用户配置与账号）
+function cleanAppCache(username = '') {
+  log('正在扫描并安全清理 Antigravity 临时渲染与编译缓存...');
+  const uniqueRoots = getCacheRootDirs(username);
   let cleanedCount = 0;
 
-  const uniqueRoots = [...new Set(cacheRootDirs)];
   for (const root of uniqueRoots) {
     if (!fs.existsSync(root)) continue;
     try {
@@ -268,7 +357,7 @@ function cleanAppCache(username) {
     } catch (_) {
       continue;
     }
-    for (const sub of targetSubDirs) {
+    for (const sub of CACHE_TARGET_SUBDIRS) {
       const fullPath = path.join(root, sub);
       if (fs.existsSync(fullPath)) {
         try {
@@ -289,22 +378,59 @@ function cleanAppCache(username) {
   return cleanedCount;
 }
 
+async function cleanAppCacheAsync(username = '') {
+  log('正在扫描并安全清理 Antigravity 临时渲染与编译缓存...');
+  const uniqueRoots = getCacheRootDirs(username);
+  let cleanedCount = 0;
+
+  for (const root of uniqueRoots) {
+    try {
+      const rootStat = await fs.promises.lstat(root);
+      if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) continue;
+    } catch (_) {
+      continue;
+    }
+    for (const sub of CACHE_TARGET_SUBDIRS) {
+      const fullPath = path.join(root, sub);
+      try {
+        const subStat = await fs.promises.lstat(fullPath);
+        if (subStat.isSymbolicLink()) {
+          log(`跳过符号链接目录: ${sub}`);
+          continue;
+        }
+        await fs.promises.rm(fullPath, { recursive: true, force: true });
+        cleanedCount++;
+        log(`已清理临时缓存: ${sub} (${root})`);
+      } catch (err) {
+        if (err && err.code !== 'ENOENT') {
+          log(`缓存正在占用中已跳过: ${sub}`);
+        }
+      }
+    }
+  }
+  log(`缓存安全清理完成，共清理 ${cleanedCount} 处临时目录。建议重新启动软件。`);
+  return cleanedCount;
+}
+
 // Compute standard app directory based on dynamic username or custom path input
-function getAppDir(username, useDefault, customPath) {
+function getAppDir(username = '', useDefault, customPath) {
   let dir = '';
   const isCustom = (useDefault === false || useDefault === 'false');
-  if (isCustom && customPath !== undefined && customPath !== null && String(customPath).trim() !== '') {
-    if (typeof customPath !== 'string') {
-      throw httpError('自定义路径参数格式无效', 400);
+  if (isCustom) {
+    if (typeof customPath !== 'string' || !customPath.trim()) {
+      throw httpError('请填写自定义安装路径', 400);
     }
     const trimmed = customPath.trim();
     if (trimmed.includes('\0')) {
       throw httpError('安装路径包含非法空字节', 400);
     }
-    if (/^\\\\/.test(trimmed) || /^\/\//.test(trimmed)) {
+    if (/^[\\/]{2}/.test(trimmed)) {
       throw httpError('不允许使用远程网络共享路径 (UNC)', 400);
     }
     dir = path.resolve(trimmed);
+    if (/^[\\/]{2}/.test(dir)) {
+      throw httpError('不允许使用远程网络共享路径 (UNC)', 400);
+    }
   } else {
     const isWin = process.platform === 'win32';
     const isMac = process.platform === 'darwin';
@@ -324,7 +450,10 @@ function getAppDir(username, useDefault, customPath) {
         dir = userProfileCandidate;
       }
     } else if (isMac) {
-      dir = '/Applications/Antigravity.app/Contents';
+      const homeBase = isDefaultUser ? os.homedir() : path.join('/Users', user);
+      const userAppContents = path.join(homeBase, 'Applications', 'Antigravity.app', 'Contents');
+      const systemAppContents = '/Applications/Antigravity.app/Contents';
+      dir = fs.existsSync(userAppContents) ? userAppContents : systemAppContents;
     } else {
       const homeCandidate = isDefaultUser ? path.join(os.homedir(), 'Antigravity', 'Antigravity-x64') : '';
       const explicitCandidate = `/home/${user}/Antigravity/Antigravity-x64`;
@@ -348,17 +477,18 @@ function getAppDir(username, useDefault, customPath) {
 function getResourcesDir(appDir) {
   const upperPath = path.join(appDir, 'Resources');
   const lowerPath = path.join(appDir, 'resources');
-  if (fs.existsSync(upperPath)) return upperPath;
+  if (process.platform === 'darwin') {
+    if (fs.existsSync(upperPath)) return upperPath;
+    if (fs.existsSync(lowerPath)) return lowerPath;
+    return upperPath;
+  }
   if (fs.existsSync(lowerPath)) return lowerPath;
-  return process.platform === 'darwin' ? upperPath : lowerPath;
+  if (fs.existsSync(upperPath)) return upperPath;
+  return lowerPath;
 }
 
-// Helper to replace text in file cleanly (idempotent, CRLF/LF safe for single-to-multiline replacements)
-function replaceInFile(filePath, target, replacement) {
-  if (!fs.existsSync(filePath)) {
-    throw new Error(`找不到要修改的文件: ${filePath}`);
-  }
-  let content = fs.readFileSync(filePath, 'utf-8');
+// Helper to apply idempotent text replacement in memory (CRLF/LF safe for single-to-multiline replacements)
+function applyTextReplacement(content, target, replacement) {
   let effTarget = target;
   let effReplacement = replacement;
   if (content.includes('\r\n') && (target.includes('\n') || replacement.includes('\n'))) {
@@ -376,33 +506,125 @@ function replaceInFile(filePath, target, replacement) {
     content.includes(lfReplacement) ||
     content.includes(crlfReplacementCheck);
   if (effReplacement.includes(effTarget) && alreadyHasReplacement) {
-    log(`文件 ${path.basename(filePath)} 已经应用过此汉化修改，跳过。`);
-    return true;
+    return { status: 'already', applied: true, changed: false, content };
   }
   if (!content.includes(effTarget)) {
     if (alreadyHasReplacement) {
-      log(`文件 ${path.basename(filePath)} 已经应用过此汉化修改，跳过。`);
-      return true;
-    } else {
-      log(`提示：文件 ${path.basename(filePath)} 未找到匹配目标内容，跳过。`);
-      return false;
+      return { status: 'already', applied: true, changed: false, content };
     }
+    return { status: 'missing', applied: false, changed: false, content };
   }
-  content = content.split(effTarget).join(effReplacement);
-  fs.writeFileSync(filePath, content, 'utf-8');
+  return {
+    status: 'replaced',
+    applied: true,
+    changed: true,
+    content: content.split(effTarget).join(effReplacement),
+  };
+}
+
+// Helper to replace text in file cleanly (idempotent, CRLF/LF safe for single-to-multiline replacements)
+function replaceInFile(filePath, target, replacement) {
+  if (!fs.existsSync(filePath)) {
+    throw new Error(`找不到要修改的文件: ${filePath}`);
+  }
+  const content = fs.readFileSync(filePath, 'utf-8');
+  const result = applyTextReplacement(content, target, replacement);
+  if (result.status === 'already') {
+    log(`文件 ${path.basename(filePath)} 已经应用过此汉化修改，跳过。`);
+    return true;
+  }
+  if (result.status === 'missing') {
+    log(`提示：文件 ${path.basename(filePath)} 未找到匹配目标内容，跳过。`);
+    return false;
+  }
+  fs.writeFileSync(filePath, result.content, 'utf-8');
   log(`已成功修改 ${path.basename(filePath)}`);
   return true;
+}
+
+function createBatchFilePatcher() {
+  const fileStates = new Map();
+  let missedCount = 0;
+
+  function loadFileState(filePath) {
+    let state = fileStates.get(filePath);
+    if (state) return state;
+    if (!fs.existsSync(filePath)) {
+      throw new Error(`找不到要修改的文件: ${filePath}`);
+    }
+    state = {
+      content: fs.readFileSync(filePath, 'utf-8'),
+      changed: false,
+      baseName: path.basename(filePath),
+      replacedCount: 0,
+      alreadyCount: 0,
+      missingCount: 0,
+    };
+    fileStates.set(filePath, state);
+    return state;
+  }
+
+  function replace(filePath, target, replacement) {
+    const state = loadFileState(filePath);
+    const result = applyTextReplacement(state.content, target, replacement);
+    if (result.changed) {
+      state.content = result.content;
+      state.changed = true;
+      state.replacedCount++;
+    } else if (result.status === 'already') {
+      state.alreadyCount++;
+    } else {
+      state.missingCount++;
+      missedCount++;
+    }
+    return result.applied;
+  }
+
+  function read(filePath) {
+    return loadFileState(filePath).content;
+  }
+
+  function flushFile(filePath) {
+    const state = fileStates.get(filePath);
+    if (!state) return;
+    if (state.changed) {
+      fs.writeFileSync(filePath, state.content, 'utf-8');
+      log(`已成功修改 ${state.baseName} (${state.replacedCount} 处替换)`);
+    } else if (state.alreadyCount > 0 && state.missingCount === 0) {
+      log(`文件 ${state.baseName} 已经应用过汉化修改，跳过。`);
+    }
+    if (state.missingCount > 0) {
+      log(`提示：文件 ${state.baseName} 有 ${state.missingCount} 处未找到匹配目标内容，跳过。`);
+    }
+    fileStates.delete(filePath);
+  }
+
+  function flushAll() {
+    for (const filePath of [...fileStates.keys()]) {
+      flushFile(filePath);
+    }
+    if (missedCount > 0) {
+      log(`提示：本次批处理共有 ${missedCount} 处规则未命中目标文本。`);
+    }
+  }
+
+  return { replace, read, flushFile, flushAll };
 }
 
 // Perform localization modification operations on extracted files
 function applyTranslations(targetExtractDir = EXTRACT_DIR) {
   log('开始对解压的文件进行汉化替换和代码注入...');
+  const batchPatcher = createBatchFilePatcher();
+  // 在 applyTranslations 作用域内将 259 次 replaceInFile 聚合为单文件单次读写批处理
+  const replaceInFile = batchPatcher.replace;
 
   function injectOrUpdate(filePath, content, startMarker, desc, endMarker = null) {
+    batchPatcher.flushFile(filePath);
     if (!fs.existsSync(filePath)) {
       throw new Error(`找不到要修改的文件: ${filePath}`);
     }
-    let existing = fs.readFileSync(filePath, 'utf-8');
+    const normalizedContent = String(content).replace(/\r\n?/g, '\n');
+    let existing = fs.readFileSync(filePath, 'utf-8').replace(/\r\n?/g, '\n');
     const markerIndex = existing.indexOf(startMarker);
     if (markerIndex !== -1) {
       const before = existing.substring(0, markerIndex).trimEnd();
@@ -410,17 +632,21 @@ function applyTranslations(targetExtractDir = EXTRACT_DIR) {
       if (endMarker) {
         const endIdx = existing.indexOf(endMarker, markerIndex);
         if (endIdx !== -1) {
-          const trailing = existing.substring(endIdx + endMarker.length).replace(/^\r?\n+/, '');
+          const trailing = existing.substring(endIdx + endMarker.length).replace(/^\n+/, '');
           if (trailing) {
             after = '\n\n' + trailing;
           }
         }
       }
-      existing = before + '\n\n' + content + after;
+      existing = before + '\n\n' + normalizedContent + after;
+      if (!existing.endsWith('\n')) existing += '\n';
       fs.writeFileSync(filePath, existing, 'utf-8');
       log(`已更新 ${path.basename(filePath)} 中的 ${desc} 为最新版本。`);
     } else {
-      fs.appendFileSync(filePath, '\n\n' + content, 'utf-8');
+      const base = existing.trimEnd();
+      let updated = base ? base + '\n\n' + normalizedContent : normalizedContent;
+      if (!updated.endsWith('\n')) updated += '\n';
+      fs.writeFileSync(filePath, updated, 'utf-8');
       log(`已向 ${path.basename(filePath)} 注入 ${desc}。`);
     }
   }
@@ -470,6 +696,9 @@ const menuTranslationMap = {
   'Cut': '剪切',
   'Copy': '复制',
   'Paste': '粘贴',
+  'Paste and Match Style': '粘贴并匹配样式',
+  'Paste And Match Style': '粘贴并匹配样式',
+  'Delete': '删除',
   'Select All': '全选',
   'Minimize': '最小化',
   'Close': '关闭',
@@ -661,12 +890,40 @@ const menuTranslationMap = {
   'Application Menu': '应用菜单',
   'For Me': '仅自己使用',
   'For My Team': '团队共享',
+  // 2.39.0 新增会话派生、稍后提醒、新版侧栏与自动换行原生右键菜单项
+  'Fork': '派生',
+  'Fork Conversation': '派生对话',
+  'Fork in Current Folder': '在当前文件夹中派生',
+  'Fork in New Git Worktree': '在新的 Git 工作树中派生',
+  'Snooze': '稍后提醒',
+  'Snooze conversation': '稍后提醒此对话',
+  'Wake now': '立即唤醒',
+  'In 1 hour': '1 小时后',
+  'In 3 hours': '3 小时后',
+  'Tomorrow': '明天',
+  'Next week': '下周',
+  'Auto Pin': '自动置顶',
+  'Show Automations': '显示自动化',
+  'Show Plugins': '显示插件',
+  'Pin Entire Project': '置顶整个项目',
+  'Pin Entire Workspace': '置顶整个工作区',
+  'Unpin Project': '取消置顶项目',
+  'Unpin Workspace': '取消置顶工作区',
+  'Add to Chat': '添加到对话',
+  'Open parent': '打开原对话',
+  'Back to split view': '返回分屏视图',
+  'Expand full view': '展开完整视图',
+  'Close split view': '关闭分屏视图',
+  'Disable Word Wrap': '关闭自动换行',
+  'Enable Word Wrap': '开启自动换行',
+  'Toggle Word Wrap': '切换自动换行',
 };
 function translateMenu(menuItem) {
-  if (menuItem.label && menuTranslationMap[menuItem.label]) {
+  if (typeof menuItem.label === 'string' && Object.prototype.hasOwnProperty.call(menuTranslationMap, menuItem.label)) {
     menuItem.label = menuTranslationMap[menuItem.label];
   }
-  if (menuItem.submenu) {
+  // “连接到 WSL”的子项均为本机发行版名称，重复翻译菜单时也要保留原名。
+  if (menuItem.submenu && menuItem.label !== menuTranslationMap['Connect to WSL']) {
     if (menuItem.submenu.items) {
       menuItem.submenu.items.forEach(translateMenu);
     } else if (Array.isArray(menuItem.submenu)) {
@@ -684,6 +941,11 @@ function translateMenu(menuItem) {
   );
   replaceInFile(
     menuPath,
+    "const editSubmenu = appMenu.items?.find((item) => item.label === 'Edit')?.submenu;",
+    "const editSubmenu = appMenu.items?.find((item) => item.label === 'Edit' || item.label === '编辑')?.submenu;"
+  );
+  replaceInFile(
+    menuPath,
     "const viewMenuItem = appMenu.items?.find((item) => item.label === 'View');",
     "const viewMenuItem = appMenu.items?.find((item) => item.label === 'View' || item.label === '视图');"
   );
@@ -693,47 +955,95 @@ function translateMenu(menuItem) {
     `if (typeof translateMenu === 'function') { menu.items.forEach(translateMenu); } electron_1.Menu.setApplicationMenu(menu);`
   );
 
-  // 4. Localize dist/tray.js (Native System Tray + Async WSL/Reopen items)
+  // 4. Localize dist/tray.js (Native System Tray + Async WSL/Reopen items, compatible with v2.38.0 & v2.39.0)
   const trayPath = path.join(targetExtractDir, 'dist', 'tray.js');
-  replaceInFile(
-    trayPath,
-    `countItem.label =
+  if (fs.existsSync(trayPath)) {
+    const trayContent = batchPatcher.read(trayPath);
+    if (trayContent.includes('function formatRunningAgentsLabel(count)')) {
+      replaceInFile(
+        trayPath,
+        `function formatRunningAgentsLabel(count) {
+    return ((count > 0 ? \`\${count}\` : 'No') +
+        ' agent' +
+        (count === 1 ? '' : 's') +
+        ' running');
+}`,
+        `function formatRunningAgentsLabel(count) {
+    return count > 0 ? \`\${count} 个智能体运行中\` : '没有智能体在运行';
+}`
+      );
+    } else {
+      replaceInFile(
+        trayPath,
+        `countItem.label =
                 (count > 0 ? \`\${count}\` : 'No') +
                     ' agent' +
                     (count === 1 ? '' : 's') +
                     ' running';`,
-    `countItem.label = count > 0 ? \`\${count} 个智能体运行中\` : '没有智能体在运行';`
-  );
-  replaceInFile(
-    trayPath,
-    `contextMenu = electron_1.Menu.buildFromTemplate(actions);`,
-    `const translatedActions = actions.map(action => {
+        `countItem.label = count > 0 ? \`\${count} 个智能体运行中\` : '没有智能体在运行';`
+      );
+    }
+    replaceInFile(
+      trayPath,
+      `contextMenu = electron_1.Menu.buildFromTemplate(actions);`,
+      `const translatedActions = actions.map(action => {
         if (action.label === 'No agents running') action.label = '没有智能体在运行';
         if (action.label && action.label.startsWith('Open ')) action.label = '打开 Antigravity';
         if (action.label === 'Quit') action.label = '退出';
         return action;
     });
     contextMenu = electron_1.Menu.buildFromTemplate(translatedActions);`
-  );
-  replaceInFile(
-    trayPath,
-    '    contextMenu.insert(Math.min(position, contextMenu.items.length), new electron_1.MenuItem(options));',
-    `    if (options && typeof options === 'object') {
+    );
+    if (trayContent.includes('Math.min(offset + position, contextMenu.items.length)')) {
+      replaceInFile(
+        trayPath,
+        '    contextMenu.insert(Math.min(offset + position, contextMenu.items.length), new electron_1.MenuItem(options));',
+        `    if (options && typeof options === 'object') {
+        if (options.label === 'Connect to WSL') options = { ...options, label: '连接到 WSL' };
+        else if (options.label === 'Reopen Locally') options = { ...options, label: '在本地重新打开' };
+    }
+    contextMenu.insert(Math.min(offset + position, contextMenu.items.length), new electron_1.MenuItem(options));`
+      );
+    } else {
+      replaceInFile(
+        trayPath,
+        '    contextMenu.insert(Math.min(position, contextMenu.items.length), new electron_1.MenuItem(options));',
+        `    if (options && typeof options === 'object') {
         if (options.label === 'Connect to WSL') options = { ...options, label: '连接到 WSL' };
         else if (options.label === 'Reopen Locally') options = { ...options, label: '在本地重新打开' };
     }
     contextMenu.insert(Math.min(position, contextMenu.items.length), new electron_1.MenuItem(options));`
-  );
+      );
+    }
+  }
 
-  // 5. Localize dist/loadingOverlay.js (Legacy splash text guard — v2.32.2+ uses textless SVG logo)
+  // 5. Localize dist/loadingOverlay.js & dist/customWindowControls.js (v2.37.0 inline LABELS / v2.40.0 shared WINDOW_CONTROL_LABELS)
   const loadingOverlayPath = path.join(targetExtractDir, 'dist', 'loadingOverlay.js');
   if (fs.existsSync(loadingOverlayPath)) {
-    const overlayContent = fs.readFileSync(loadingOverlayPath, 'utf-8');
+    const overlayContent = batchPatcher.read(loadingOverlayPath);
     if (overlayContent.includes('<div class="text">Loading Antigravity</div>')) {
       replaceInFile(
         loadingOverlayPath,
         '<div class="text">Loading Antigravity</div>',
         '<div class="text">正在加载 Antigravity...</div>'
+      );
+    }
+    if (overlayContent.includes("minimize: 'Minimize'")) {
+      replaceInFile(
+        loadingOverlayPath,
+        `const LABELS = {\n    minimize: 'Minimize',\n    maximize: 'Maximize',\n    close: 'Close',\n};`,
+        `const LABELS = {\n    minimize: '最小化',\n    maximize: '最大化',\n    close: '关闭',\n};`
+      );
+    }
+  }
+  const customWindowControlsPath = path.join(targetExtractDir, 'dist', 'customWindowControls.js');
+  if (fs.existsSync(customWindowControlsPath)) {
+    const cwcContent = batchPatcher.read(customWindowControlsPath);
+    if (cwcContent.includes('const WINDOW_CONTROL_LABELS = {')) {
+      replaceInFile(
+        customWindowControlsPath,
+        `const WINDOW_CONTROL_LABELS = {\n    minimize: 'Minimize',\n    maximize: 'Maximize',\n    close: 'Close',\n};`,
+        `const WINDOW_CONTROL_LABELS = {\n    minimize: '最小化',\n    maximize: '最大化',\n    close: '关闭',\n};`
       );
     }
   }
@@ -768,6 +1078,8 @@ const contextMenuTranslationMap = {
   'Cut': '剪切',
   'Copy': '复制',
   'Paste': '粘贴',
+  'Paste and Match Style': '粘贴并匹配样式',
+  'Paste And Match Style': '粘贴并匹配样式',
   'Select All': '全选',
   'Undo': '撤销',
   'Redo': '重做',
@@ -998,21 +1310,48 @@ const contextMenuTranslationMap = {
   'Application Menu': '应用菜单',
   'For Me': '仅自己使用',
   'For My Team': '团队共享',
+  // 2.39.0 新增会话派生、稍后提醒、新版侧栏与自动换行原生右键菜单项
+  'Fork': '派生',
+  'Fork Conversation': '派生对话',
+  'Fork in Current Folder': '在当前文件夹中派生',
+  'Fork in New Git Worktree': '在新的 Git 工作树中派生',
+  'Snooze': '稍后提醒',
+  'Snooze conversation': '稍后提醒此对话',
+  'Wake now': '立即唤醒',
+  'In 1 hour': '1 小时后',
+  'In 3 hours': '3 小时后',
+  'Tomorrow': '明天',
+  'Next week': '下周',
+  'Auto Pin': '自动置顶',
+  'Show Automations': '显示自动化',
+  'Show Plugins': '显示插件',
+  'Pin Entire Project': '置顶整个项目',
+  'Pin Entire Workspace': '置顶整个工作区',
+  'Unpin Project': '取消置顶项目',
+  'Unpin Workspace': '取消置顶工作区',
+  'Add to Chat': '添加到对话',
+  'Open parent': '打开原对话',
+  'Back to split view': '返回分屏视图',
+  'Expand full view': '展开完整视图',
+  'Close split view': '关闭分屏视图',
+  'Disable Word Wrap': '关闭自动换行',
+  'Enable Word Wrap': '开启自动换行',
+  'Toggle Word Wrap': '切换自动换行',
 };
 function translateContextLabel(lbl) {
   if (!lbl) return '';
   const trimmed = typeof lbl === 'string' ? lbl.trim() : '';
-  if (contextMenuTranslationMap[lbl]) return contextMenuTranslationMap[lbl];
-  if (contextMenuTranslationMap[trimmed]) return contextMenuTranslationMap[trimmed];
+  if (typeof lbl === 'string' && Object.prototype.hasOwnProperty.call(contextMenuTranslationMap, lbl)) return contextMenuTranslationMap[lbl];
+  if (trimmed && Object.prototype.hasOwnProperty.call(contextMenuTranslationMap, trimmed)) return contextMenuTranslationMap[trimmed];
   if (/\\s+\\(Default\\)$/i.test(trimmed)) {
     const base = trimmed.replace(/\\s+\\(Default\\)$/i, '').trim();
-    if (contextMenuTranslationMap[base]) return contextMenuTranslationMap[base] + '（默认）';
+    if (Object.prototype.hasOwnProperty.call(contextMenuTranslationMap, base)) return contextMenuTranslationMap[base] + '（默认）';
     const openMatch = base.match(/^Open in\\s+(.+)$/i);
     if (openMatch) return '在 ' + openMatch[1] + ' 中打开（默认）';
   }
   const statusSuffixMatch = trimmed.match(/^(.+?)\\s+\\((Not running|Sidecar disabled)\\)$/);
   if (statusSuffixMatch) {
-    const baseCn = contextMenuTranslationMap[statusSuffixMatch[1]] || statusSuffixMatch[1];
+    const baseCn = Object.prototype.hasOwnProperty.call(contextMenuTranslationMap, statusSuffixMatch[1]) ? contextMenuTranslationMap[statusSuffixMatch[1]] : statusSuffixMatch[1];
     const reasonCn = statusSuffixMatch[2] === 'Sidecar disabled' ? 'Sidecar 已禁用' : '未运行';
     return baseCn + '（' + reasonCn + '）';
   }
@@ -1058,6 +1397,11 @@ function translateContextLabel(lbl) {
     );
     replaceInFile(
       wslPath,
+      'throw new Error(`Invalid WSL server version: ${JSON.stringify(version)}`);',
+      'throw new Error(`无效的 WSL 服务端版本：${JSON.stringify(version)}`);'
+    );
+    replaceInFile(
+      wslPath,
       "onStatus?.(`Installing into ${distro}\\u2026`);",
       "onStatus?.(`正在安装到 ${distro}\\u2026`);"
     );
@@ -1077,6 +1421,9 @@ function translateContextLabel(lbl) {
     replaceInFile(mainPath, "detail: 'There may be agents or background tasks running.',", "detail: '可能还有智能体或后台任务正在运行。',");
     replaceInFile(mainPath, "buttons: ['Cancel', 'Quit'],", "buttons: ['取消', '退出'],");
     replaceInFile(mainPath, "label: 'New Window',", "label: '新建窗口',");
+    replaceInFile(mainPath, "label: 'No agents running',", "label: '没有智能体在运行',");
+    replaceInFile(mainPath, "label: `Open ${electron_1.app.getName()}`,", "label: `打开 ${electron_1.app.getName()}`,");
+    replaceInFile(mainPath, "label: 'Quit',", "label: '退出',");
   }
 
   // 9.1. Localize dist/webauthn.js (Passkey 账户选择对话框)
@@ -1093,6 +1440,7 @@ function translateContextLabel(lbl) {
   // 9.2. Localize dist/cablev2.js (Passkey 二维码弹窗与底部按钮)
   const cableV2Path = path.join(targetExtractDir, 'dist', 'cablev2.js');
   if (fs.existsSync(cableV2Path)) {
+    replaceInFile(cableV2Path, '<html lang="en"', '<html lang="zh-CN"');
     replaceInFile(cableV2Path, '<title>Passkeys</title>', '<title>通行密钥</title>');
     replaceInFile(cableV2Path, '<h1 class="sheet-title">Passkeys</h1>', '<h1 class="sheet-title">通行密钥</h1>');
     replaceInFile(cableV2Path, '<p class="mechanism-header">Use your phone or tablet</p>', '<p class="mechanism-header">使用你的手机或平板</p>');
@@ -1102,6 +1450,10 @@ function translateContextLabel(lbl) {
     replaceInFile(cableV2Path, "modal?.updateStatus('Connecting to your device…');", "modal?.updateStatus('正在连接你的设备…');");
     replaceInFile(cableV2Path, "modal?.updateStatus('Verify on your device to continue…');", "modal?.updateStatus('请在你的设备上验证以继续…');");
   }
+  const qrEncoderPath = path.join(targetExtractDir, 'dist', 'qrEncoder.js');
+  if (fs.existsSync(qrEncoderPath)) {
+    replaceInFile(qrEncoderPath, 'aria-label="Passkey QR code"', 'aria-label="通行密钥二维码"');
+  }
 
   // 10. Localize dist/updater.js (Update Notifications, Dialogs & macOS Menu State Machine)
   const updaterPath = path.join(targetExtractDir, 'dist', 'updater.js');
@@ -1109,7 +1461,7 @@ function translateContextLabel(lbl) {
     replaceInFile(updaterPath, "title: 'Check for Updates',", "title: '检查更新',");
     replaceInFile(updaterPath, "message: 'No updates available',", "message: '当前已是最新版本，暂无可用更新。',");
     replaceInFile(updaterPath, "buttons: ['OK'],", "buttons: ['确定'],");
-    const updaterHasVoid = fs.readFileSync(updaterPath, 'utf-8').includes('() => void quitAndInstall()');
+    const updaterHasVoid = batchPatcher.read(updaterPath).includes('() => void quitAndInstall()');
     if (updaterHasVoid) {
       replaceInFile(
         updaterPath,
@@ -1175,6 +1527,7 @@ exports.updateActions = {
   // 11. Localize dist/ideInstall/wizardHtml.js (IDE Install Wizard Static Template)
   const wizardHtmlPath = path.join(targetExtractDir, 'dist', 'ideInstall', 'wizardHtml.js');
   if (fs.existsSync(wizardHtmlPath)) {
+    replaceInFile(wizardHtmlPath, '<html lang="en"', '<html lang="zh-CN"');
     replaceInFile(wizardHtmlPath, '<title>Welcome to Antigravity</title>', '<title>欢迎使用 Antigravity</title>');
     replaceInFile(wizardHtmlPath, 'Setting up…', '正在配置…');
     replaceInFile(wizardHtmlPath, '<h1>Welcome to the new Antigravity!</h1>', '<h1>欢迎使用全新 Antigravity！</h1>');
@@ -1248,22 +1601,40 @@ exports.updateActions = {
     replaceInFile(webviewSecurityPath, "buttons: ['OK'],", "buttons: ['确定'],");
   }
 
-  // 14. Localize dist/remote/disconnectedPage.js (Remote SSH 断开/重连/重启过渡页)
+  // 14. Localize dist/remote/disconnectedPage.js (Remote SSH 断开/重连/重启过渡页；兼容 v2.39 BUTTON_LABELS 与 v2.40 BODY_BUTTON_LABELS)
   const disconnectedPagePath = path.join(targetExtractDir, 'dist', 'remote', 'disconnectedPage.js');
   if (fs.existsSync(disconnectedPagePath)) {
-    replaceInFile(
-      disconnectedPagePath,
-      `const BUTTON_LABELS = {
+    replaceInFile(disconnectedPagePath, '<html lang="en"', '<html lang="zh-CN"');
+    const discContent = batchPatcher.read(disconnectedPagePath);
+    if (discContent.includes('const BODY_BUTTON_LABELS = {')) {
+      replaceInFile(
+        disconnectedPagePath,
+        `const BODY_BUTTON_LABELS = {
     reconnect: 'Reconnect',
     stop: 'Stop Server',
     close: 'Close',
 };`,
-      `const BUTTON_LABELS = {
+        `const BODY_BUTTON_LABELS = {
     reconnect: '重新连接',
     stop: '停止服务端',
     close: '关闭',
 };`
-    );
+      );
+    } else if (discContent.includes('const BUTTON_LABELS = {')) {
+      replaceInFile(
+        disconnectedPagePath,
+        `const BUTTON_LABELS = {
+    reconnect: 'Reconnect',
+    stop: 'Stop Server',
+    close: 'Close',
+};`,
+        `const BUTTON_LABELS = {
+    reconnect: '重新连接',
+    stop: '停止服务端',
+    close: '关闭',
+};`
+      );
+    }
     replaceInFile(
       disconnectedPagePath,
       `    const title = restarting
@@ -1316,6 +1687,7 @@ exports.updateActions = {
   // 15. Localize dist/remote/sshPrompts.js (Remote SSH 凭据、主机指纹与安全密钥弹窗)
   const sshPromptsPath = path.join(targetExtractDir, 'dist', 'remote', 'sshPrompts.js');
   if (fs.existsSync(sshPromptsPath)) {
+    replaceInFile(sshPromptsPath, '<html lang="en"', '<html lang="zh-CN"');
     replaceInFile(sshPromptsPath, "const TOUCH_TITLE = 'Touch your security key';", "const TOUCH_TITLE = '请轻触你的安全密钥';");
     replaceInFile(sshPromptsPath, "(who) => (isAccount(who) ? ['Password', who] : undefined),", "(who) => (isAccount(who) ? ['密码', who] : undefined),");
     replaceInFile(sshPromptsPath, "(who) => (isAccount(who) ? ['Current password', who] : undefined),", "(who) => (isAccount(who) ? ['当前密码', who] : undefined),");
@@ -1370,7 +1742,7 @@ exports.updateActions = {
   // 16. Legacy guard: dist/remote/sshPromptPreload.js (v2.33.0 moved prompt title logic to sshPrompts.js)
   const sshPromptPreloadPath = path.join(targetExtractDir, 'dist', 'remote', 'sshPromptPreload.js');
   if (fs.existsSync(sshPromptPreloadPath)) {
-    const sshPreloadRaw = fs.readFileSync(sshPromptPreloadPath, 'utf-8');
+    const sshPreloadRaw = batchPatcher.read(sshPromptPreloadPath);
     if (sshPreloadRaw.includes('asks.textContent = `${label} asks:`;')) {
       replaceInFile(sshPromptPreloadPath, "asks.textContent = `${label} asks:`;", "asks.textContent = `${label} 询问：`;");
     }
@@ -1405,7 +1777,7 @@ exports.updateActions = {
                 (names
                     ? \`Workforce pool: \${names[1]}  Provider: \${names[2]}\`
                     : \`Identity provider: \${provider}\`),`,
-      `            detail: '仅当您刚刚在此窗口中选择使用组织账号登录时才继续。' +
+      `            detail: '仅当您刚刚在此窗口中选择使用组织账户登录时才继续。' +
                 \`\${entry.label} 将获得您组织的 Google Cloud 账户访问权限。\\n\` +
                 (names
                     ? \`员工池：\${names[1]}  提供商：\${names[2]}\`
@@ -1428,8 +1800,11 @@ exports.updateActions = {
     );
     replaceInFile(remoteManagerPath, "title: 'Choose another SSH config file',", "title: '选择其他 SSH 配置文件',");
     replaceInFile(remoteManagerPath, "buttons: ['Choose Another File…', 'Cancel'],", "buttons: ['选择其他文件…', '取消'],");
-    replaceInFile(remoteManagerPath, "title: 'Could not restart the SSH server',", "title: '无法重启 SSH 服务端',");
-    replaceInFile(remoteManagerPath, "message: `${entry.label} still runs Antigravity server ${running}.`,", "message: `${entry.label} 仍在运行 Antigravity 服务端 ${running}。`,");
+    replaceInFile(
+      remoteManagerPath,
+      "throw new types_1.RemoteError('SERVER_TOO_OLD', `${entry.label} is still running an older Antigravity server (${(0, types_1.sanitizeRemoteText)(running.version, 64)}) instead of ${sshSession.expectedVersion}.`, { explainsItself: true });",
+      "throw new types_1.RemoteError('SERVER_TOO_OLD', `${entry.label} 仍在运行旧版 Antigravity 服务端 (${(0, types_1.sanitizeRemoteText)(running.version, 64)})，未能更新至 ${sshSession.expectedVersion}。`, { explainsItself: true });"
+    );
     replaceInFile(remoteManagerPath, "buttons: ['Allow', \"Don't Allow\"],", "buttons: ['允许', '不允许'],");
     replaceInFile(remoteManagerPath, "title: 'Microphone access',", "title: '麦克风访问权限',");
     replaceInFile(remoteManagerPath, "message: `Allow ${label} to use your microphone?`,", "message: `允许 ${label} 使用您的麦克风吗？`,");
@@ -1498,36 +1873,13 @@ exports.updateActions = {
     );
     replaceInFile(
       remoteManagerPath,
-      `function restartSheet(label, { server, terminals }, expected) {
-    const running = (0, types_1.sanitizeRemoteText)(server.version, 64);
-    // Any may run agents, tasks or jobs: the LS doesn't say which.
-    const what = terminals === 0 ? 'agent or task' : 'agent, task or terminal';
-    return {
-        type: 'question',
-        buttons: ['Restart', 'Later'],
-        // Shows by itself: a Return meant for the page mustn't restart.
-        defaultId: 1,
-        cancelId: 1,
-        title: 'Restart SSH server',
-        message: \`\${label} is running server \${running}; this app is \${expected}. Restart the server now?\`,
-        detail: \`Any \${what} still running on it stops. The server starts again with this app's version.\`,
-    };
-}`,
-      `function restartSheet(label, { server, terminals }, expected) {
-    const running = (0, types_1.sanitizeRemoteText)(server.version, 64);
-    // Any may run agents, tasks or jobs: the LS doesn't say which.
-    const what = terminals === 0 ? '智能体或后台任务' : '智能体、后台任务或终端会话';
-    return {
-        type: 'question',
-        buttons: ['立即重启', '稍后'],
-        // Shows by itself: a Return meant for the page mustn't restart.
-        defaultId: 1,
-        cancelId: 1,
-        title: '重启 SSH 服务端',
-        message: \`\${label} 当前运行的服务端版本为 \${running}，而本应用版本为 \${expected}。是否立即重启服务端？\`,
-        detail: \`其上仍在运行的任何\${what}都将停止，随后服务端将以本应用的版本重新启动。\`,
-    };
-}`
+      'detail: `Could not load ${label} (${errorDescription || errorCode}).`,',
+      'detail: `无法加载 ${label} (${errorDescription || errorCode})。`,'
+    );
+    replaceInFile(
+      remoteManagerPath,
+      'detail: `The window stopped unexpectedly (${reason}).`,',
+      'detail: `窗口意外停止 (${reason})。`,'
     );
   }
 
@@ -1580,6 +1932,7 @@ exports.updateActions = {
       "        case 'LS_START_FAILED':\n            return `SSH 主机上的 Antigravity 服务端启动失败。请查看该主机上 ~/${types_1.REMOTE_INSTALL_ROOT}/data 目录中的日志。`;"
     );
     replaceInFile(sshArgsPath, "case 'LS_STOPPED':\n            return 'The Antigravity server on the SSH host stopped. Reconnect to start it again.';", "case 'LS_STOPPED':\n            return 'SSH 主机上的 Antigravity 服务端已停止。请重新连接以启动它。';");
+    replaceInFile(sshArgsPath, "case 'SERVER_TOO_OLD':\n            return 'The remote server is out of date. Reconnect to restart and update it.';", "case 'SERVER_TOO_OLD':\n            return '远程服务端版本过旧。请重新连接以重启并更新服务端。';");
     replaceInFile(sshArgsPath, "case 'CONNECTION_CLOSED':\n            return 'The SSH connection closed. Check your network connection, then reconnect.';", "case 'CONNECTION_CLOSED':\n            return 'SSH 连接已断开。请检查网络连接后重新连接。';");
     replaceInFile(sshArgsPath, "case 'CANCELLED':\n            return 'The connection was cancelled.';", "case 'CANCELLED':\n            return '连接已取消。';");
     replaceInFile(
@@ -1602,6 +1955,7 @@ exports.updateActions = {
   // 20. Localize dist/remote/signInCallback.js (SSH OAuth 浏览器本地回调页面)
   const signInCallbackPath = path.join(targetExtractDir, 'dist', 'remote', 'signInCallback.js');
   if (fs.existsSync(signInCallbackPath)) {
+    replaceInFile(signInCallbackPath, '<html lang="en"', '<html lang="zh-CN"');
     replaceInFile(signInCallbackPath, "const host = escapeHtml(opts.hostLabel ?? 'the SSH host');", "const host = escapeHtml(opts.hostLabel ?? 'SSH 主机');");
     replaceInFile(
       signInCallbackPath,
@@ -1885,7 +2239,7 @@ function describeSshConfigProblem(file, { what, why, fix }) {
   // 25. Localize dist/computer/* (v2.33.0 ~ v2.34.0 Computer Use 桌面控制悬浮栏 HUD 与边框遮罩)
   const hudPath = path.join(targetExtractDir, 'dist', 'computer', 'hud.js');
   if (fs.existsSync(hudPath)) {
-    const hudRaw = fs.readFileSync(hudPath, 'utf-8');
+    const hudRaw = batchPatcher.read(hudPath);
     if (hudRaw.includes('Allow again') || hudRaw.includes('重新允许')) {
       replaceInFile(
         hudPath,
@@ -1909,7 +2263,7 @@ function describeSshConfigProblem(file, { what, why, fix }) {
 
   const hudStatePath = path.join(targetExtractDir, 'dist', 'computer', 'hudState.js');
   if (fs.existsSync(hudStatePath)) {
-    const hudStateRaw = fs.readFileSync(hudStatePath, 'utf-8');
+    const hudStateRaw = batchPatcher.read(hudStatePath);
     if (hudStateRaw.includes("s.pauseCause === 'user_takeover'")) {
       replaceInFile(
         hudStatePath,
@@ -1983,26 +2337,110 @@ function describeSshConfigProblem(file, { what, why, fix }) {
     );
   }
 
-  // 26. Patch dist/utils.js (为 Swarm 等 plugin:// 跨域侧栏子框架复用 preload DOM 汉化引擎)
+  // 25b. Localize v2.38.0 dist/computer/computerTray.js & desktopTrayController.js (Computer Use 托盘与系统通知)
+  const computerTrayPath = path.join(targetExtractDir, 'dist', 'computer', 'computerTray.js');
+  if (fs.existsSync(computerTrayPath)) {
+    replaceInFile(
+      computerTrayPath,
+      `                title: row.status === 'needs_confirmation'
+                    ? 'An agent needs your confirmation'
+                    : 'An agent needs your permission',`,
+      `                title: row.status === 'needs_confirmation'
+                    ? '有智能体需要您确认'
+                    : '有智能体需要您授权',`
+    );
+  }
+
+  const desktopTrayCtrlPath = path.join(targetExtractDir, 'dist', 'computer', 'desktopTrayController.js');
+  if (fs.existsSync(desktopTrayCtrlPath)) {
+    replaceInFile(
+      desktopTrayCtrlPath,
+      `const STATUS_TEXT = {
+    needs_confirmation: 'Needs confirmation',
+    needs_permission: 'Needs permission',
+    in_control: "You're in control",
+    working: 'Working',
+};`,
+      `const STATUS_TEXT = {
+    needs_confirmation: '需要确认',
+    needs_permission: '需要授权',
+    in_control: '由您接管',
+    working: '正在处理',
+};`
+    );
+    replaceInFile(
+      desktopTrayCtrlPath,
+      "label: sanitizeTrayLabel(a.actor.label) || 'Agent',",
+      "label: sanitizeTrayLabel(a.actor.label) || '智能体',"
+    );
+    replaceInFile(
+      desktopTrayCtrlPath,
+      `                rootConversationId: '',
+                label: 'Agent',`,
+      `                rootConversationId: '',
+                label: '智能体',`
+    );
+    const legacyReviewAction = `    items.push({ label: '在中心查看', click: () => a.review(r) });`;
+    if (batchPatcher.read(desktopTrayCtrlPath).includes(legacyReviewAction)) {
+      replaceInFile(
+        desktopTrayCtrlPath,
+        legacyReviewAction,
+        `    items.push({ label: '在 Antigravity 中查看', click: () => a.review(r) });`
+      );
+    }
+    replaceInFile(
+      desktopTrayCtrlPath,
+      `    items.push({ label: 'Review in Hub', click: () => a.review(r) });
+    items.push({
+        // Escape '&' as '&&' for Electron Menu.buildFromTemplate accelerator mnemonic.
+        label: r.status === 'needs_confirmation' ? 'Deny && Stop' : 'Stop',
+        click: () => a.stop(r.actorId),
+    });`,
+      `    items.push({ label: '在 Antigravity 中查看', click: () => a.review(r) });
+    items.push({
+        // Escape '&' as '&&' for Electron Menu.buildFromTemplate accelerator mnemonic.
+        label: r.status === 'needs_confirmation' ? '拒绝并停止' : '停止',
+        click: () => a.stop(r.actorId),
+    });`
+    );
+    const desktopTrayContent = batchPatcher.read(desktopTrayCtrlPath);
+    if (desktopTrayContent.includes("label: 'Stop all desktop agents'") || desktopTrayContent.includes("label: '停止全部桌面智能体'")) {
+      replaceInFile(
+        desktopTrayCtrlPath,
+        `        {
+            id: exports.TRAY_STOP_ALL_ID,
+            label: 'Stop all desktop agents',
+            click: () => a.stopAll(),
+        },`,
+        `        {
+            id: exports.TRAY_STOP_ALL_ID,
+            label: '停止全部桌面智能体',
+            click: () => a.stopAll(),
+        },`
+      );
+    } else {
+      replaceInFile(
+        desktopTrayCtrlPath,
+        `        { id: exports.TRAY_STOP_ALL_ID, label: 'Stop all agents', click: () => a.stopAll() },`,
+        `        { id: exports.TRAY_STOP_ALL_ID, label: '停止全部智能体', click: () => a.stopAll() },`
+      );
+    }
+  }
+
+  // 26. Patch dist/utils.js (为 Swarm 等 plugin:// 跨域侧栏子框架复用 preload DOM 汉化引擎，支持标记区间幂等更新)
   const utilsPath = path.join(targetExtractDir, 'dist', 'utils.js');
   if (fs.existsSync(utilsPath)) {
-    const pluginHookInjected = replaceInFile(
-      utilsPath,
-      `    const handleDidFailLoad = (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    const PLUGIN_HOOK_START = '    // Antigravity 2.0 Plugin Subframe DOM Localization Hook (Swarm & plugin:// sidecars)';
+    const PLUGIN_HOOK_LEGACY_PREFIX = '    // Antigravity 2.0 Plugin Subframe DOM Localization Hook';
+    const PLUGIN_HOOK_END = '    // Antigravity 2.0 Plugin Subframe DOM Localization Hook End';
+    const pluginHookAnchor = `    const handleDidFailLoad = (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
         // Ignore subframes and benign aborted navigations (ERR_ABORTED = -3).
         if (!isMainFrame || errorCode === -3) {
             return;
         }
         console.warn(\`[HubWindow] Main-frame load failed (\${errorCode} \${errorDescription}): \${(0, authBootstrap_1.redactUrlTokens)(validatedURL)}\`);
-    };`,
-      `    const handleDidFailLoad = (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
-        // Ignore subframes and benign aborted navigations (ERR_ABORTED = -3).
-        if (!isMainFrame || errorCode === -3) {
-            return;
-        }
-        console.warn(\`[HubWindow] Main-frame load failed (\${errorCode} \${errorDescription}): \${(0, authBootstrap_1.redactUrlTokens)(validatedURL)}\`);
-    };
-    // Antigravity 2.0 Plugin Subframe DOM Localization Hook (Swarm & plugin:// sidecars)
+    };`;
+    const pluginHookBlock = `${PLUGIN_HOOK_START}
     const getPluginDomI18nSource = () => {
         if (typeof globalThis.__agyCachedPluginDomI18nSource === 'string') {
             return globalThis.__agyCachedPluginDomI18nSource;
@@ -2058,24 +2496,63 @@ function describeSshConfigProblem(file, { what, why, fix }) {
                 injectPluginFrameLocalization(f);
             }
         }
-    };`
-    );
+    };
+${PLUGIN_HOOK_END}`;
+
+    let utilsBefore = batchPatcher.read(utilsPath);
+    const utilsEol = utilsBefore.includes('\r\n') ? '\r\n' : '\n';
+    const normBlock = pluginHookBlock.replace(/\n/g, utilsEol);
+    const normStart = PLUGIN_HOOK_START.replace(/\n/g, utilsEol);
+    const normEnd = PLUGIN_HOOK_END.replace(/\n/g, utilsEol);
+    let pluginHookInjected = false;
+
+    const existingStartIdx = utilsBefore.indexOf(PLUGIN_HOOK_LEGACY_PREFIX);
+    if (existingStartIdx !== -1) {
+      const existingEndIdx = utilsBefore.indexOf(normEnd, existingStartIdx);
+      let existingSegment = null;
+      if (existingEndIdx !== -1) {
+        existingSegment = utilsBefore.slice(existingStartIdx, existingEndIdx + normEnd.length);
+      } else {
+        const nextAnchorIdx = utilsBefore.indexOf('    const handleRenderProcessGone =', existingStartIdx);
+        if (nextAnchorIdx !== -1) {
+          existingSegment = utilsBefore.slice(existingStartIdx, nextAnchorIdx).replace(/(?:\r?\n)+$/, '');
+        }
+      }
+      if (existingSegment !== null) {
+        pluginHookInjected = replaceInFile(utilsPath, existingSegment, normBlock);
+      } else {
+        pluginHookInjected = utilsBefore.includes(normStart);
+      }
+    } else {
+      pluginHookInjected = replaceInFile(
+        utilsPath,
+        pluginHookAnchor,
+        `${pluginHookAnchor}\n${pluginHookBlock}`
+      );
+    }
+
     if (pluginHookInjected) {
-      replaceInFile(
-        utilsPath,
-        `        hubContents.off?.('did-fail-load', handleDidFailLoad);`,
-        `        hubContents.off?.('did-fail-load', handleDidFailLoad);
+      const utilsNow = batchPatcher.read(utilsPath);
+      if (!utilsNow.includes("hubContents.off?.('did-frame-finish-load', handlePluginSubframeLoad);")) {
+        replaceInFile(
+          utilsPath,
+          `        hubContents.off?.('did-fail-load', handleDidFailLoad);`,
+          `        hubContents.off?.('did-fail-load', handleDidFailLoad);
         hubContents.off?.('did-frame-finish-load', handlePluginSubframeLoad);`
-      );
-      replaceInFile(
-        utilsPath,
-        `    hubContents.on('did-fail-load', handleDidFailLoad);`,
-        `    hubContents.on('did-fail-load', handleDidFailLoad);
+        );
+      }
+      if (!utilsNow.includes("hubContents.on('did-frame-finish-load', handlePluginSubframeLoad);")) {
+        replaceInFile(
+          utilsPath,
+          `    hubContents.on('did-fail-load', handleDidFailLoad);`,
+          `    hubContents.on('did-fail-load', handleDidFailLoad);
     hubContents.on('did-frame-finish-load', handlePluginSubframeLoad);`
-      );
+        );
+      }
     }
   }
 
+  batchPatcher.flushAll();
   log('汉化修改注入完成！');
 }
 
@@ -2086,7 +2563,7 @@ async function runLocalizationWorkflow(appDir) {
     const asarPath = path.join(resourcesDir, 'app.asar');
     const backupPath = path.join(resourcesDir, 'app.asar.bak');
 
-    logs = [];
+    resetLogs();
     log('=================== 开始汉化流程 ===================');
     log(`目标程序目录: ${appDir}`);
 
@@ -2098,30 +2575,47 @@ async function runLocalizationWorkflow(appDir) {
     assertNotSymlinkOrJunction(asarPath, 'app.asar');
     assertNotSymlinkOrJunction(backupPath, 'app.asar.bak');
 
-    // 1. Kill running instances and wait until file locks are released
-    await stopAndWaitAppExit(5000);
+    // 1. Kill running instances and wait until file locks are released (unless --no-kill)
+    if (process.argv.includes('--no-kill')) {
+      log('已启用 --no-kill 免杀模式：跳过结束运行中的 Antigravity 进程（若文件被占用将安全保留原版）。');
+    } else {
+      await stopAndWaitAppExit(5000);
+    }
 
-    // 2. Backup app.asar (avoid backing up an already localized file or keeping stale version .bak)
+    // 2. Backup app.asar (atomic stage write; refresh if missing, corrupted/0-byte, localized, or stale version)
+    const writeBackupAtomically = () => {
+      const bakStage = path.join(resourcesDir, `.app.asar.bak-${process.pid}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.stage`);
+      try {
+        fs.copyFileSync(asarPath, bakStage, fs.constants.COPYFILE_EXCL);
+        fs.renameSync(bakStage, backupPath);
+      } catch (bakErr) {
+        try { if (fs.existsSync(bakStage)) fs.unlinkSync(bakStage); } catch (_) {}
+        throw bakErr;
+      }
+    };
     const clientVer = readAsarPackageVersion(asarPath);
     if (!fs.existsSync(backupPath)) {
       if (isLocalizedAsar(asarPath)) {
         log('提示：当前系统 app.asar 已包含汉化代码，跳过自动备份以避免污染官方原版备份。');
       } else {
         log('正在创建 app.asar 的初始安全备份...');
-        fs.copyFileSync(asarPath, backupPath);
+        writeBackupAtomically();
         log('安全备份创建成功：' + backupPath);
       }
     } else if (isLocalizedAsar(backupPath)) {
       log('警告：检测到备份文件 app.asar.bak 已被汉化包污染！');
       if (!isLocalizedAsar(asarPath)) {
-        fs.copyFileSync(asarPath, backupPath);
+        writeBackupAtomically();
         log('已用当前纯净官方原版修复 app.asar.bak。');
       }
     } else if (!isLocalizedAsar(asarPath)) {
       const bakVer = readAsarPackageVersion(backupPath);
-      if (clientVer && bakVer && compareVersions(clientVer, bakVer) !== 0) {
+      if (!bakVer) {
+        log('警告：检测到备份文件 app.asar.bak 损坏或为 0 字节，正在使用当前官方原版重新生成安全备份...');
+        writeBackupAtomically();
+      } else if (clientVer && compareVersions(clientVer, bakVer) !== 0) {
         log(`检测到官方客户端已从 v${bakVer} 更新至 v${clientVer}，正在刷新原版备份...`);
-        fs.copyFileSync(asarPath, backupPath);
+        writeBackupAtomically();
       } else {
         log('安全备份已存在且为官方原版，跳过备份。备份文件: ' + backupPath);
       }
@@ -2136,9 +2630,23 @@ async function runLocalizationWorkflow(appDir) {
     const stageAsar = path.join(resourcesDir, `app.asar.stage-${process.pid}-${Date.now()}`);
 
     try {
+      let extractSourcePath = asarPath;
+      if (isLocalizedAsar(asarPath)) {
+        const cleanBackup = findValidOfficialBackup({
+          resourcesDir,
+          targetVersion: clientVer,
+          isLocalizedAsar,
+        });
+        if (cleanBackup.match && cleanBackup.match.path) {
+          assertNotSymlinkOrJunction(cleanBackup.match.path, '官方原版备份');
+          extractSourcePath = cleanBackup.match.path;
+          log(`检测到当前 app.asar 已含旧版汉化，将从同版本官方原版备份 (${path.basename(extractSourcePath)}) 干净解包重建...`);
+        }
+      }
+
       log('正在解包 app.asar...');
       try {
-        runAsarCli(['extract', asarPath, tempExtractDir]);
+        runAsarCli(['extract', extractSourcePath, tempExtractDir]);
         log('解包成功。');
       } catch (e) {
         throw new Error('解压 app.asar 失败: ' + e.message);
@@ -2148,7 +2656,7 @@ async function runLocalizationWorkflow(appDir) {
 
       log('正在将修改后的文件重新打包为 app.asar...');
       try {
-        runAsarCli(['pack', tempExtractDir, tempAsar, '--unpack-dir', '**/chrome-devtools-mcp/**']);
+        packAsar(tempExtractDir, tempAsar);
         log('打包成功。');
       } catch (e) {
         throw new Error('打包新 asar 失败: ' + e.message);
@@ -2156,7 +2664,10 @@ async function runLocalizationWorkflow(appDir) {
 
       log('正在部署新的汉化 app.asar...');
       try {
-        fs.copyFileSync(tempAsar, stageAsar);
+        if (isAppRunningStrict()) {
+          throw new Error('部署前检测到 Antigravity 已重新启动，已中止写入以保护客户端完整性。');
+        }
+        fs.copyFileSync(tempAsar, stageAsar, fs.constants.COPYFILE_EXCL);
         fs.renameSync(stageAsar, asarPath);
         log('汉化 app.asar 部署成功！');
       } catch (e) {
@@ -2184,7 +2695,7 @@ async function runRestoreWorkflow(appDir) {
     const asarPath = path.join(resourcesDir, 'app.asar');
     const legacyBackupPath = path.join(resourcesDir, 'app.asar.bak');
 
-    logs = [];
+    resetLogs();
     log('=================== 开始还原流程 ===================');
     log(`目标程序目录: ${appDir}`);
     if (!fs.existsSync(asarPath)) {
@@ -2221,23 +2732,30 @@ async function runRestoreWorkflow(appDir) {
     await stopAndWaitAppExit(5000);
 
     log(`正在从安全备份 (${path.basename(backupPath)}) 恢复原始官方 app.asar...`);
-    const stageRestore = path.join(resourcesDir, `app.asar.restore-${process.pid}-${Date.now()}`);
+    const stageRestore = path.join(resourcesDir, `.app.asar.restore-${process.pid}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.stage`);
     try {
-      fs.copyFileSync(backupPath, stageRestore);
-      fs.renameSync(stageRestore, asarPath);
-      if (backupPath !== legacyBackupPath && !fs.existsSync(legacyBackupPath)) {
-        // Keep a convenient reference without duplicating if unnecessary; rename above already restored asarPath
+      fs.copyFileSync(backupPath, stageRestore, fs.constants.COPYFILE_EXCL);
+      let renamed = false;
+      let lastRenameErr = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          fs.renameSync(stageRestore, asarPath);
+          renamed = true;
+          break;
+        } catch (renameErr) {
+          lastRenameErr = renameErr;
+          if (attempt < 2) {
+            await new Promise((r) => setTimeout(r, 200));
+          }
+        }
+      }
+      if (!renamed) {
+        throw lastRenameErr || new Error('原子替换 app.asar 失败');
       }
       log('还原原始 app.asar 成功！软件已恢复为官方英文版。');
     } catch (e) {
       try { if (fs.existsSync(stageRestore)) fs.unlinkSync(stageRestore); } catch (_) {}
-      // Fallback direct copy if cross-device or Windows transient rename lock
-      try {
-        fs.copyFileSync(backupPath, asarPath);
-        log('还原原始 app.asar 成功！软件已恢复为官方英文版。');
-      } catch (copyErr) {
-        throw new Error('恢复文件失败: ' + copyErr.message);
-      }
+      throw new Error('恢复文件失败（已中止非原子覆写以防原文件损坏）: ' + e.message);
     }
     log('=================== 还原流程结束 ===================');
   }, { owner: 'restore', conflictMessage: '当前已有安装、还原或汉化任务正在进行，请稍候重试' });
@@ -2251,6 +2769,54 @@ function sendJson(res, statusCode, payload) {
     'X-Content-Type-Options': 'nosniff',
   });
   res.end(JSON.stringify(payload));
+}
+
+let cachedIndexHtml = null;
+
+function readIndexHtmlTemplate() {
+  const indexPath = path.join(WORKSPACE_DIR, 'index.html');
+  if (!fs.existsSync(indexPath)) return null;
+  const stat = fs.statSync(indexPath);
+  if (cachedIndexHtml && cachedIndexHtml.mtimeMs === stat.mtimeMs && cachedIndexHtml.size === stat.size) {
+    return cachedIndexHtml.content;
+  }
+  const content = fs.readFileSync(indexPath, 'utf-8');
+  cachedIndexHtml = { mtimeMs: stat.mtimeMs, size: stat.size, content };
+  return content;
+}
+
+async function resolveInstalledPatchInfo(asarPath, { allowReleaseTag = true } = {}) {
+  const result = {
+    installedSha256: null,
+    installedReleaseTag: null,
+    installedCacheId: null,
+  };
+  if (!asarPath) return result;
+  const sha256 = await getAsarSha256Cached(asarPath);
+  if (!sha256) return result;
+  result.installedSha256 = sha256;
+  if (!allowReleaseTag) return result;
+
+  try {
+    const cachedFiles = await releaseManager.listFiles();
+    const matched = cachedFiles.find(
+      (item) => !item.modified && item.sha256 && item.sha256.toLowerCase() === sha256
+    );
+    if (matched) {
+      result.installedReleaseTag = matched.tag || null;
+      result.installedCacheId = matched.cacheId || null;
+      return result;
+    }
+  } catch (_) {}
+
+  try {
+    const readySha256 = await getAsarSha256Cached(path.join(WORKSPACE_DIR, 'app.asar.ready'));
+    if (readySha256 && readySha256 === sha256) {
+      result.installedReleaseTag = `v${RELEASE_VERSION}`;
+    }
+  } catch (_) {}
+
+  return result;
 }
 
 const server = http.createServer(async (req, res) => {
@@ -2271,9 +2837,9 @@ const server = http.createServer(async (req, res) => {
 
     // Serve the dashboard (injects per-process CSRF token + strict CSP)
     if ((req.url === '/' || req.url === '/index.html') && req.method === 'GET') {
-      const indexPath = path.join(WORKSPACE_DIR, 'index.html');
-      if (fs.existsSync(indexPath)) {
-        const html = fs.readFileSync(indexPath, 'utf-8').replace('__LOCALIZER_CSRF_TOKEN__', CSRF_TOKEN);
+      const templateHtml = readIndexHtmlTemplate();
+      if (templateHtml !== null) {
+        const html = templateHtml.replace('__LOCALIZER_CSRF_TOKEN__', CSRF_TOKEN);
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store',
@@ -2324,6 +2890,12 @@ const server = http.createServer(async (req, res) => {
       });
       const hasBackup = Boolean(backupInfo.match);
       const backupPath = backupInfo.match ? backupInfo.match.path : path.join(resourcesDir, 'app.asar.bak');
+      let patchInfo = { installedSha256: null, installedReleaseTag: null, installedCacheId: null };
+      if (isInstalled) {
+        try {
+          patchInfo = await resolveInstalledPatchInfo(asarPath, { allowReleaseTag: isLocalized });
+        } catch (_) {}
+      }
 
       try {
         const patch = await findAvailablePatch({
@@ -2344,6 +2916,9 @@ const server = http.createServer(async (req, res) => {
           installedPackageVersion,
           isLocalized,
           isUpdateOverwritten,
+          installedSha256: patchInfo.installedSha256,
+          installedReleaseTag: patchInfo.installedReleaseTag,
+          installedCacheId: patchInfo.installedCacheId,
           patchAvailable: Boolean(patch),
           patchVersion: patch ? patch.version : null,
           patchIsMatch: patch ? patch.isMatch : false,
@@ -2362,6 +2937,9 @@ const server = http.createServer(async (req, res) => {
           installedPackageVersion,
           isLocalized,
           isUpdateOverwritten,
+          installedSha256: patchInfo.installedSha256,
+          installedReleaseTag: patchInfo.installedReleaseTag,
+          installedCacheId: patchInfo.installedCacheId,
           patchAvailable: false,
           patchVersion: null,
           patchIsMatch: false,
@@ -2426,6 +3004,26 @@ const server = http.createServer(async (req, res) => {
       const appDir = getAppDir(params.username, params.useDefault, params.customPath);
       assertNotSymlinkOrJunction(appDir, '启动目录');
 
+      const spawnDetachedChecked = (command, args) => new Promise((resolve, reject) => {
+        let settled = false;
+        const child = spawn(command, args, { detached: true, stdio: 'ignore' });
+        child.on('error', (err) => {
+          if (!settled) {
+            settled = true;
+            reject(err);
+          } else {
+            log(`启动 Antigravity 进程异常: ${err.message}`);
+          }
+        });
+        child.once('spawn', () => {
+          child.unref();
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+        });
+      });
+
       if (process.platform === 'darwin') {
         const match = appDir.match(/^(.*\.app)(?:\/|$)/);
         if (!match) {
@@ -2435,24 +3033,38 @@ const server = http.createServer(async (req, res) => {
         const appBundlePath = match[1];
         assertNotSymlinkOrJunction(appBundlePath, '应用包');
         const asarCheck = path.join(getResourcesDir(appDir), 'app.asar');
-        if (!fs.existsSync(asarCheck)) {
+        let bundleStat = null;
+        try { bundleStat = fs.statSync(appBundlePath); } catch (_) {}
+        if (!bundleStat || !bundleStat.isDirectory() || !fs.existsSync(asarCheck)) {
           sendJson(res, 404, { success: false, error: '未在目标应用包内找到 Antigravity 资源文件: ' + asarCheck, logs });
           return;
         }
         log(`正在尝试启动 Antigravity 2.0 (macOS: open -a ${appBundlePath})...`);
-        spawn('open', ['-a', appBundlePath], { detached: true, stdio: 'ignore' }).unref();
-        log('Antigravity 2.0 启动指令已发送。');
-        sendJson(res, 200, { success: true, logs });
+        try {
+          await spawnDetachedChecked('open', ['-a', appBundlePath]);
+          log('Antigravity 2.0 启动指令已发送。');
+          sendJson(res, 200, { success: true, logs });
+        } catch (err) {
+          log(`启动 Antigravity 失败: ${err.message}`);
+          sendJson(res, 500, { success: false, error: '启动 Antigravity 失败: ' + err.message, logs });
+        }
       } else {
         const exeName = process.platform === 'win32' ? 'Antigravity.exe' : 'antigravity';
         const appPath = path.join(appDir, exeName);
         assertNotSymlinkOrJunction(appPath, '可执行文件');
         const asarCheck = path.join(getResourcesDir(appDir), 'app.asar');
         log(`正在尝试启动 Antigravity 2.0 (路径: ${appPath})...`);
-        if (fs.existsSync(appPath) && fs.existsSync(asarCheck)) {
-          spawn(appPath, [], { detached: true, stdio: 'ignore' }).unref();
-          log('Antigravity 2.0 启动指令已发送。');
-          sendJson(res, 200, { success: true, logs });
+        let exeStat = null;
+        try { exeStat = fs.statSync(appPath); } catch (_) {}
+        if (exeStat && exeStat.isFile() && fs.existsSync(asarCheck)) {
+          try {
+            await spawnDetachedChecked(appPath, []);
+            log('Antigravity 2.0 启动指令已发送。');
+            sendJson(res, 200, { success: true, logs });
+          } catch (err) {
+            log(`启动 Antigravity 失败: ${err.message}`);
+            sendJson(res, 500, { success: false, error: '启动 Antigravity 失败: ' + err.message, logs });
+          }
         } else {
           sendJson(res, 404, { success: false, error: '未找到有效的 Antigravity 可执行程序: ' + appPath, logs });
         }
@@ -2462,111 +3074,125 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/kill' && req.method === 'POST') {
       await readJsonBody(req, { allowEmpty: true });
-      killApp();
+      await writeLock.tryRun(async () => {
+        killApp();
+      }, { owner: 'kill', conflictMessage: '当前已有安装、还原或汉化任务正在进行，请稍候重试' });
       sendJson(res, 200, { success: true, logs });
       return;
     }
 
     if (pathname === '/api/clean-cache' && req.method === 'POST') {
       const params = await readJsonBody(req);
-      const count = cleanAppCache(params.username);
+      const count = await writeLock.tryRun(
+        () => cleanAppCacheAsync(params.username),
+        { owner: 'clean-cache', conflictMessage: '当前已有安装、还原或汉化任务正在进行，请稍候重试' }
+      );
       sendJson(res, 200, { success: true, cleanedCount: count, logs });
       return;
     }
 
     if (pathname === '/api/logs' && req.method === 'GET') {
-      sendJson(res, 200, { logs });
+      const sinceParam = urlObj.searchParams.get('since');
+      const genParam = urlObj.searchParams.get('gen');
+      if (sinceParam === null) {
+        sendJson(res, 200, { logs, nextSeq: logSeq, generation: logGeneration, reset: false });
+        return;
+      }
+      const since = Number(sinceParam);
+      const gen = genParam !== null ? Number(genParam) : logGeneration;
+      if (
+        !Number.isInteger(since) ||
+        since < 0 ||
+        since > logSeq ||
+        !Number.isInteger(gen) ||
+        gen !== logGeneration ||
+        since < logBaseSeq
+      ) {
+        sendJson(res, 200, { logs, nextSeq: logSeq, generation: logGeneration, reset: true });
+        return;
+      }
+      const offset = Math.min(logs.length, Math.max(0, since - logBaseSeq));
+      sendJson(res, 200, {
+        logs: logs.slice(offset),
+        nextSeq: logSeq,
+        generation: logGeneration,
+        reset: false,
+      });
       return;
     }
 
     if (pathname === '/api/check-release' && req.method === 'GET') {
-      const MAX_GH_JSON_BYTES = 2 * 1024 * 1024;
-      let responded = false;
-      const replyOnce = (payload) => {
-        if (responded) return;
-        responded = true;
-        sendJson(res, 200, payload);
-      };
+      try {
+        const latest = await releaseManager.checkLatestRelease();
+        const latestTag = latest.tag || '';
+        const cleanLatest = latestTag.replace(/^[vV]/, '');
+        const controlCenterHasUpdate = compareVersions(cleanLatest, RELEASE_VERSION) > 0;
 
-      const options = {
-        hostname: 'api.github.com',
-        path: '/repos/antigravity-cn-community/Antigravity-Chinese-Localization/releases/latest',
-        headers: {
-          'User-Agent': 'Antigravity-Chinese-Localization-Console',
-          'Accept': 'application/vnd.github+json',
-        },
-        timeout: 8000,
-        rejectUnauthorized: true,
-      };
-
-      const ghReq = https.get(options, (ghRes) => {
-        const chunks = [];
-        let received = 0;
-        ghRes.on('data', (chunk) => {
-          received += chunk.length;
-          if (received > MAX_GH_JSON_BYTES) {
-            ghReq.destroy(new Error('GitHub API 响应体积超出安全上限'));
-            return;
-          }
-          chunks.push(chunk);
-        });
-        ghRes.on('end', () => {
-          if (responded) return;
-          try {
-            const data = Buffer.concat(chunks).toString('utf-8');
-            if (ghRes.statusCode >= 200 && ghRes.statusCode < 300) {
-              const release = JSON.parse(data);
-              const latestTag = release.tag_name || '';
-              const cleanLatest = latestTag.replace(/^[vV]/, '');
-              const hasUpdate = compareVersions(cleanLatest, RELEASE_VERSION) > 0;
-              replyOnce({
-                success: true,
-                currentVersion: CURRENT_VERSION,
-                releaseVersion: RELEASE_VERSION,
-                latestVersion: cleanLatest,
-                hasUpdate,
-                releaseName: release.name || latestTag,
-                releaseUrl: release.html_url,
-                publishedAt: release.published_at,
-                body: release.body || '',
-              });
-            } else {
-              replyOnce({
-                success: false,
-                currentVersion: CURRENT_VERSION,
-                releaseVersion: RELEASE_VERSION,
-                error: `GitHub API 响应异常 (HTTP ${ghRes.statusCode})`,
-              });
+        let isInstalled = false;
+        let installedPackageVersion = null;
+        let isLocalized = false;
+        let installedReleaseTag = null;
+        try {
+          const username = urlObj.searchParams.get('username') || '';
+          const useDefault = urlObj.searchParams.get('useDefault') !== 'false';
+          const customPath = urlObj.searchParams.get('customPath') || '';
+          if (useDefault || customPath.trim()) {
+            const appDir = getAppDir(username, useDefault, customPath);
+            const resourcesDir = getResourcesDir(appDir);
+            const asarPath = path.join(resourcesDir, 'app.asar');
+            isInstalled = fs.existsSync(asarPath);
+            if (isInstalled) {
+              installedPackageVersion = readAsarPackageVersion(asarPath);
+              isLocalized = isLocalizedAsar(asarPath);
+              if (isLocalized) {
+                const patchInfo = await resolveInstalledPatchInfo(asarPath);
+                installedReleaseTag = patchInfo.installedReleaseTag;
+              }
             }
-          } catch (err) {
-            replyOnce({
-              success: false,
-              currentVersion: CURRENT_VERSION,
-              releaseVersion: RELEASE_VERSION,
-              error: '解析 GitHub Release 数据失败: ' + err.message,
-            });
           }
-        });
-      });
+        } catch (_) {}
 
-      ghReq.on('timeout', () => {
-        replyOnce({
+        let patchHasUpdate = false;
+        if (isInstalled && isLocalized) {
+          const clientBase = baseClientVersion(installedPackageVersion);
+          const latestBase = baseClientVersion(cleanLatest);
+          const sameBase = !clientBase || !latestBase || clientBase === latestBase;
+          if (!sameBase) {
+            patchHasUpdate = false;
+          } else if (installedReleaseTag) {
+            patchHasUpdate = compareVersions(cleanLatest, installedReleaseTag) > 0;
+          } else if (installedPackageVersion) {
+            patchHasUpdate = compareVersions(cleanLatest, installedPackageVersion) > 0 && controlCenterHasUpdate;
+          } else {
+            patchHasUpdate = controlCenterHasUpdate;
+          }
+        }
+        const hasUpdate = patchHasUpdate;
+
+        sendJson(res, 200, {
+          success: true,
+          currentVersion: CURRENT_VERSION,
+          releaseVersion: RELEASE_VERSION,
+          latestVersion: cleanLatest,
+          hasUpdate,
+          patchHasUpdate,
+          controlCenterHasUpdate,
+          installedPackageVersion,
+          installedReleaseTag,
+          releaseName: latest.name || latestTag,
+          releaseUrl: latest.releaseUrl,
+          publishedAt: latest.publishedAt || '',
+          body: latest.body || '',
+          source: latest.source || 'api',
+        });
+      } catch (err) {
+        sendJson(res, 200, {
           success: false,
           currentVersion: CURRENT_VERSION,
           releaseVersion: RELEASE_VERSION,
-          error: '请求 GitHub API 超时 (网络连接受限)',
+          error: (err && err.message) ? err.message : '连接 GitHub 失败',
         });
-        ghReq.destroy();
-      });
-
-      ghReq.on('error', (err) => {
-        replyOnce({
-          success: false,
-          currentVersion: CURRENT_VERSION,
-          releaseVersion: RELEASE_VERSION,
-          error: '连接 GitHub 失败: ' + err.message,
-        });
-      });
+      }
       return;
     }
 
@@ -2605,20 +3231,61 @@ function probeExistingLocalizerService(port) {
   });
 }
 
-// 命令行参数白名单校验（issue #40）
-const KNOWN_CLI_FLAGS = ['--apply-only', '--auto-restore', '--check-status', '--now', '--no-kill'];
-const unknownCliFlags = process.argv
-  .slice(2)
-  .filter((arg) => arg.startsWith('--') && arg.length > 2 && !KNOWN_CLI_FLAGS.includes(arg));
-if (unknownCliFlags.length > 0) {
-  console.error(`[参数错误] 未识别的命令行参数: ${unknownCliFlags.join(', ')}`);
-  console.error(`可用参数: ${KNOWN_CLI_FLAGS.join(' | ')}`);
-  console.error('如需启动 Web 管理面板，请不带任何参数运行: node localize.js');
-  process.exit(1);
-}
+// 命令行参数白名单校验（issue #40，仅直接 CLI 执行时校验，避免 require('./localize') 被宿主参数中断）
+const KNOWN_CLI_FLAGS = ['--apply-only', '--auto-restore', '--check-status', '--fetch-remote', '--now', '--no-kill', '--launch-signed'];
 
 if (require.main === module) {
-  if (process.argv.includes('--apply-only')) {
+  const cliArgs = process.argv.slice(2);
+  const isLaunchSignedInvocation = cliArgs[0] === '--launch-signed';
+  const unknownCliFlags = cliArgs.filter((arg, idx) => {
+    if (isLaunchSignedInvocation && idx === 1 && !arg.startsWith('-')) {
+      return false;
+    }
+    return !KNOWN_CLI_FLAGS.includes(arg);
+  });
+  if (unknownCliFlags.length > 0) {
+    console.error(`[参数错误] 未识别的命令行参数: ${unknownCliFlags.join(', ')}`);
+    console.error(`可用参数: ${KNOWN_CLI_FLAGS.join(' | ')}`);
+    console.error('如需启动 Web 管理面板，请不带任何参数运行: node localize.js');
+    process.exit(1);
+  }
+  const hasFetchRemote = process.argv.includes('--fetch-remote');
+  if (hasFetchRemote && !process.argv.includes('--auto-restore')) {
+    console.error('[参数错误] --fetch-remote 必须配合 --auto-restore 使用。');
+    console.error('用法: node localize.js --auto-restore --fetch-remote');
+    process.exit(1);
+  }
+  const hasNoKill = process.argv.includes('--no-kill');
+  if (hasNoKill && !process.argv.includes('--now')) {
+    console.error('[参数错误] --no-kill 必须配合 --now 使用。');
+    console.error('用法: node localize.js --now --no-kill');
+    process.exit(1);
+  }
+  const matchedKnownFlags = cliArgs.filter((arg) => KNOWN_CLI_FLAGS.includes(arg));
+  const matchedModeFlags = matchedKnownFlags.filter((arg) => arg !== '--fetch-remote' && arg !== '--no-kill');
+  const fetchRemoteCount = matchedKnownFlags.filter((arg) => arg === '--fetch-remote').length;
+  const noKillCount = matchedKnownFlags.filter((arg) => arg === '--no-kill').length;
+  if (matchedModeFlags.length > 1 || fetchRemoteCount > 1 || noKillCount > 1) {
+    console.error(`[参数错误] 不能同时组合多个运行模式参数: ${matchedKnownFlags.join(', ')}`);
+    console.error(`可用参数: ${KNOWN_CLI_FLAGS.join(' | ')}`);
+    process.exit(1);
+  }
+  if (process.argv.includes('--launch-signed')) {
+    const [flag, appPath, extra] = process.argv.slice(2);
+    if (process.platform !== 'darwin') {
+      console.error('--launch-signed 仅支持 macOS。');
+      process.exitCode = 1;
+    } else if (flag !== '--launch-signed' || extra !== undefined || appPath?.startsWith('--') || appPath === '') {
+      console.error('用法: node localize.js --launch-signed [Antigravity.app 路径]');
+      process.exitCode = 1;
+    } else {
+      const { launchMacLocalization, resolveMacApp } = require('./src/macos-launch');
+      launchMacLocalization(resolveMacApp(appPath), { isRunning: isAppRunningStrict }).catch(error => {
+        console.error(error.message);
+        process.exitCode = 1;
+      });
+    }
+  } else if (process.argv.includes('--apply-only')) {
     try {
       applyTranslations();
       console.log('[成功] 静态文件汉化注入全部成功！');
@@ -2632,6 +3299,9 @@ if (require.main === module) {
       console.log('=======================================================');
       console.log('  Antigravity 2.0 汉化自动恢复程序 (官方更新后自动检查)');
       console.log('=======================================================\n');
+      if (hasFetchRemote) {
+        console.log('[模式] 已开启 --fetch-remote：本地未命中匹配版本时将自动查询并校验云端匹配 Release。\n');
+      }
       const defaultAppDir = getAppDir(getHostUsername(), true, '');
       const result = await executeAutoRestore({
         appDir: defaultAppDir,
@@ -2641,6 +3311,7 @@ if (require.main === module) {
         isAppRunning: isAppRunningStrict,
         stopProcesses: killApp,
         forceStop: true,
+        fetchRemote: hasFetchRemote,
       });
       console.log(result.message);
       if (result.success) {
@@ -2650,8 +3321,12 @@ if (require.main === module) {
           console.log('\n[状态正常] 客户端运行正常，无需重复操作。');
         }
         process.exit(0);
-      } else if (result.code === 'VERSION_MISMATCH') {
-        console.error('\n[版本警告] 发现官方版本更新，本地暂无兼容补丁。');
+      } else if (result.code === 'VERSION_MISMATCH' || result.code === 'REMOTE_FETCH_FAILED') {
+        console.error(
+          hasFetchRemote
+            ? '\n[版本警告] 未获取到严格匹配的兼容补丁，已安全拦截。'
+            : '\n[版本警告] 发现官方版本更新，本地暂无兼容补丁。'
+        );
         process.exit(2);
       } else {
         console.error('\n[失败] 自动恢复汉化未能完成。');
@@ -2738,7 +3413,9 @@ module.exports = {
   getResourcesDir,
   cleanAppCache,
   applyTranslations,
+  packAsar,
   runLocalizationWorkflow,
   runRestoreWorkflow,
+  releaseManager,
   server,
 };

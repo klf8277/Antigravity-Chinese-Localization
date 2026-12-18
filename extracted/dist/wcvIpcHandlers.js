@@ -425,14 +425,17 @@ function registerWcvIpcHandlers(registry = wcvBrowserRegistry_1.wcvBrowserRegist
     const latestAgentControllingCall = new Map();
     registerHandle('wcv:acquire', (event, req) => {
         const { win, sender } = assertAuthorizedWcvCaller(event, registry, req?.tabKey);
-        const { webmcpEnabled, ...rest } = req ?? {};
+        const { webmcpEnabled, defaultMuted, ...rest } = req ?? {};
         if (typeof webmcpEnabled === 'boolean') {
             if (!isAuthorizedHubMainFrameEvent(event)) {
                 throw new Error('Unauthorized wcv:acquire webmcpEnabled sender');
             }
             guestWebMcpController_1.guestWebMcpController.setEnabled(webmcpEnabled);
         }
-        return registry.acquire(win, sender, rest).then((snap) => {
+        // Per-tab option on the caller-owned tab (matching wcv:control mute/unmute),
+        // so assertAuthorizedWcvCaller above suffices unlike process-global webmcpEnabled.
+        const acquireReq = typeof defaultMuted === 'boolean' ? { ...rest, defaultMuted } : rest;
+        return registry.acquire(win, sender, acquireReq).then((snap) => {
             bridge.sweep();
             controller.reconcileWindow(win, 'tab-acquired');
             return snap;
@@ -646,7 +649,13 @@ function registerWcvIpcHandlers(registry = wcvBrowserRegistry_1.wcvBrowserRegist
                 wc.copy?.();
                 break;
             case 'paste':
-                wc.paste?.();
+                // Agent-owned tabs must never paste from the user's clipboard.
+                if (typeof wc.id === 'number' &&
+                    Number.isInteger(wc.id) &&
+                    wc.id > 0 &&
+                    !(0, guestAgentControl_1.isGuestAgentOwned)(wc.id)) {
+                    wc.paste?.();
+                }
                 break;
             case 'selectAll':
                 wc.selectAll?.();

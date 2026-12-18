@@ -1,22 +1,11 @@
 "use strict";
+// On Windows and Linux, Hub windows draw their own minimize / maximize / close
+// buttons in the page instead of using Electron's native caption-button
+// overlay. macOS keeps its traffic lights.
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.MAXIMIZED_CHANGED_CHANNEL = exports.CUSTOM_WINDOW_CONTROLS_ARG = exports.CUSTOM_WINDOW_CONTROLS_ENV = exports.NATIVE_WINDOW_CONTROLS_SWITCH = exports.CUSTOM_WINDOW_CONTROLS_SWITCH = void 0;
-exports.isCustomWindowControlsEnabled = isCustomWindowControlsEnabled;
+exports.WINDOW_CONTROL_ACTIONS = exports.MAXIMIZED_CHANGED_CHANNEL = exports.CUSTOM_WINDOW_CONTROLS_ARG = void 0;
+exports.windowControlsHtml = windowControlsHtml;
 exports.forwardMaximizedState = forwardMaximizedState;
-const electron_1 = require("electron");
-const appChannel_1 = require("./appChannel");
-/**
- * Whether the Hub page draws its own minimize / maximize / close buttons on
- * Windows and Linux instead of the native caption-button overlay.
- *
- * On by default in Insiders builds. Elsewhere, turn it on with the
- * `--custom-window-controls` switch or `AGY_CUSTOM_WINDOW_CONTROLS=1`.
- * `--native-window-controls` or `AGY_CUSTOM_WINDOW_CONTROLS=0` forces the
- * native buttons, even in Insiders. macOS keeps its traffic lights either way.
- */
-exports.CUSTOM_WINDOW_CONTROLS_SWITCH = 'custom-window-controls';
-exports.NATIVE_WINDOW_CONTROLS_SWITCH = 'native-window-controls';
-exports.CUSTOM_WINDOW_CONTROLS_ENV = 'AGY_CUSTOM_WINDOW_CONTROLS';
 /**
  * Passed to the Hub renderer in `additionalArguments` so the preload can tell
  * the page it must draw the buttons. The preload repeats this constant: a
@@ -25,18 +14,76 @@ exports.CUSTOM_WINDOW_CONTROLS_ENV = 'AGY_CUSTOM_WINDOW_CONTROLS';
 exports.CUSTOM_WINDOW_CONTROLS_ARG = '--agy-custom-window-controls=1';
 /** Sent to a Hub window's page with `isMaximized` whenever that changes. */
 exports.MAXIMIZED_CHANGED_CHANNEL = 'window:maximized-changed';
-/** Whether Hub windows draw their own window buttons (never on macOS). */
-function isCustomWindowControlsEnabled() {
-    if (process.platform === 'darwin') {
-        return false;
-    }
-    const hasSwitch = (name) => electron_1.app.commandLine?.hasSwitch?.(name) === true;
-    const env = process.env[exports.CUSTOM_WINDOW_CONTROLS_ENV];
-    // The kill switch wins, so native buttons are always one flag away.
-    if (hasSwitch(exports.NATIVE_WINDOW_CONTROLS_SWITCH) || env === '0') {
-        return false;
-    }
-    return (hasSwitch(exports.CUSTOM_WINDOW_CONTROLS_SWITCH) || env === '1' || (0, appChannel_1.isInsidersBuild)());
+exports.WINDOW_CONTROL_ACTIONS = [
+    'minimize',
+    'maximize',
+    'close',
+];
+/** The toolkit's WindowControls glyphs (13px, Windows 11 style). */
+const WINDOW_CONTROL_GLYPHS = {
+    minimize: '<path d="M1.5 6.5h10"/>',
+    maximize: '<rect x="1.5" y="1.5" width="10" height="10" rx="1.6"/>',
+    close: '<path d="M2 2l9 9M11 2l-9 9"/>',
+};
+const WINDOW_CONTROL_LABELS = {
+    minimize: '最小化',
+    maximize: '最大化',
+    close: '关闭',
+};
+const HTML_ATTR_ESCAPES = {
+    '&': '&amp;',
+    '"': '&quot;',
+    '<': '&lt;',
+    '>': '&gt;',
+};
+function escapeHtmlAttr(value) {
+    return value.replace(/[&"<>]/g, (c) => HTML_ATTR_ESCAPES[c] ?? c);
+}
+/**
+ * Returns shared top-right minimize / maximize / close button CSS and markup
+ * for script-less `data:text/html` screens rendered inside frameless
+ * Windows/Linux Hub windows (`loadingOverlay.ts`, `remote/disconnectedPage.ts`).
+ */
+function windowControlsHtml(foregroundColor, hrefFor) {
+    const style = `
+  .window-controls {
+    position: fixed;
+    top: 11px;
+    right: 8px;
+    z-index: 1;
+    display: flex;
+    gap: 2px;
+  }
+  .window-controls a {
+    width: 28px;
+    height: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 8px;
+    color: ${foregroundColor};
+    opacity: 0.8;
+    cursor: default;
+    -webkit-app-region: no-drag;
+    /* A little pointer movement mustn't start a link drag instead of a click. */
+    -webkit-user-drag: none;
+  }
+  .window-controls a:hover {
+    opacity: 1;
+    background: color-mix(in srgb, ${foregroundColor} 10%, transparent);
+  }
+  .window-controls a.close:hover {
+    opacity: 1;
+    background: #e81123;
+    color: #ffffff;
+  }`;
+    const buttons = exports.WINDOW_CONTROL_ACTIONS.map((action) => `<a class="${action}" href="${escapeHtmlAttr(hrefFor(action))}"` +
+        ` title="${WINDOW_CONTROL_LABELS[action]}" aria-label="${WINDOW_CONTROL_LABELS[action]}">` +
+        '<svg aria-hidden="true" width="13" height="13" viewBox="0 0 13 13"' +
+        ' fill="none" stroke="currentColor" stroke-width="1.2"' +
+        ` stroke-linecap="round" stroke-linejoin="round">${WINDOW_CONTROL_GLYPHS[action]}</svg>` +
+        '</a>').join('');
+    return { style, markup: `<div class="window-controls">${buttons}</div>` };
 }
 /**
  * Tells `getContents()` (the window's Hub page) whether `win` is maximized

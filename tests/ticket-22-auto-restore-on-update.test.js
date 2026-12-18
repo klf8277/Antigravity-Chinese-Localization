@@ -223,9 +223,9 @@ test('index.html 包含 update-banner 与 triggerAutoRestore 完整前端支持'
   assert.ok(content.includes('isUpdateOverwritten'), 'index.html 必须处理 isUpdateOverwritten 状态');
 });
 
-test('一键更新汉化.bat 与 双击运行汉化.bat 接入自动恢复逻辑并保留兜底', async () => {
+test('一键更新汉化.bat 与 打开汉化控制中心.bat 接入自动恢复逻辑并保留兜底', async () => {
   const updateBatPath = path.join(__dirname, '..', '一键更新汉化.bat');
-  const launcherBatPath = path.join(__dirname, '..', '双击运行汉化.bat');
+  const launcherBatPath = path.join(__dirname, '..', '打开汉化控制中心.bat');
 
   const updateBat = await fs.readFile(updateBatPath, 'utf8');
   assert.ok(updateBat.includes('--auto-restore'), '一键更新批处理必须调用 --auto-restore');
@@ -403,4 +403,89 @@ test('等待退出期间补丁被换成其他版本时不得安装', async t => 
   assert.equal(result.success, false);
   assert.equal(result.code, 'INSTALL_FAILED');
   assert.deepEqual(await fs.readFile(target), original);
+});
+
+test('归档旧备份时清洗异常版本号并验证 localize 省略 username 参数不报 400 及运行汉化.sh 支持 --now', async t => {
+  const dir = await workspace(t);
+  const appDir = path.join(dir, 'app');
+  const resources = path.join(appDir, 'resources');
+  await fs.mkdir(resources, { recursive: true });
+  const target = path.join(resources, 'app.asar');
+  const bak = path.join(resources, 'app.asar.bak');
+  await fs.writeFile(bak, packedOfficial('../../evil:1.0'));
+  await fs.writeFile(target, packedOfficial('2.38.0'));
+  await fs.writeFile(path.join(dir, 'app.asar.ready'), packedLocalized('2.38.0'));
+
+  const result = await executeAutoRestore({ appDir, workspaceDir: dir, isAppRunning: () => false });
+  assert.equal(result.success, true);
+  assert.equal(result.code, 'RESTORED');
+  const resFiles = await fs.readdir(resources);
+  const archived = resFiles.find(name => name.startsWith('app.asar.bak.evil_1.0.'));
+  assert.ok(archived, '旧备份归档名应清洗路径穿越和非法字符并保留在 resources 目录内');
+  assert.equal(archived.includes('..'), false, '归档文件名不得包含连续点号 ..');
+
+  const localizer = require('../localize');
+  assert.equal(typeof localizer.getAppDir(undefined, true, ''), 'string');
+  assert.throws(() => localizer.getAppDir(12345, true, ''), err => err && err.statusCode === 400);
+
+  const shContent = await fs.readFile(path.join(__dirname, '..', '运行汉化.sh'), 'utf8');
+  assert.equal(shContent.includes('\r'), false, '运行汉化.sh 必须保持纯 LF');
+  assert.ok(shContent.includes('--now'), '运行汉化.sh 对 --now 参数不应自动拉起浏览器');
+});
+
+test('isLocalizedAsar 与 backup-utils 共享实现并支持 ASAR 局部读取与跨 256 KiB 分块边界扫描', async t => {
+  const backupUtils = require('../src/backup-utils');
+  assert.equal(isLocalizedAsar, backupUtils.isLocalizedAsar);
+  assert.equal(hashFile, backupUtils.hashFile);
+
+  const dir = await workspace(t);
+
+  // 1. 含完整 dist/* 入口的官方原版归档（即使在无关资源块存在干扰字节也不应全包误读，且返回 false）
+  const preloadClean = Buffer.from('console.log("clean preload");');
+  const menuClean = Buffer.from('exports.buildMenu = () => [];');
+  const officialWithDist = archive(
+    {
+      files: {
+        'package.json': { offset: '0', size: 19 },
+        dist: {
+          files: {
+            'preload.js': { offset: '19', size: preloadClean.length },
+            'menu.js': { offset: String(19 + preloadClean.length), size: menuClean.length },
+          }
+        }
+      }
+    },
+    Buffer.concat([Buffer.from('{"version":"2.38.0"}'), preloadClean, menuClean])
+  );
+  const officialDistPath = path.join(dir, 'official-dist.asar');
+  await fs.writeFile(officialDistPath, officialWithDist);
+  assert.equal(isLocalizedAsar(officialDistPath), false);
+
+  // 2. dist/preload.js 快路径命中汉化标记
+  const preloadLocalized = Buffer.from('// Antigravity 2.0 Chinese Localization Engine Enhanced');
+  const localizedWithDist = archive(
+    {
+      files: {
+        'package.json': { offset: '0', size: 19 },
+        dist: {
+          files: {
+            'preload.js': { offset: '19', size: preloadLocalized.length },
+          }
+        }
+      }
+    },
+    Buffer.concat([Buffer.from('{"version":"2.38.0"}'), preloadLocalized])
+  );
+  const localizedDistPath = path.join(dir, 'localized-dist.asar');
+  await fs.writeFile(localizedDistPath, localizedWithDist);
+  assert.equal(isLocalizedAsar(localizedDistPath), true);
+
+  // 3. 跨 256 KiB 块边界切分的兜底流式扫描（标记恰好跨越 262144 字节边界）
+  const chunkSize = 256 * 1024;
+  const marker = Buffer.from('// Antigravity 2.0 Chinese Localization Engine');
+  const boundaryBuf = Buffer.alloc(chunkSize + 64, 0x20);
+  marker.copy(boundaryBuf, chunkSize - 10);
+  const boundaryPath = path.join(dir, 'boundary-fallback.asar');
+  await fs.writeFile(boundaryPath, boundaryBuf);
+  assert.equal(isLocalizedAsar(boundaryPath), true);
 });

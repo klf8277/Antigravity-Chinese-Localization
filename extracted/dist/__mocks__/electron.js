@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.autoUpdater = exports.webUtils = exports.screen = exports.webFrame = exports.webContents = exports.session = exports.ipcRenderer = exports.contextBridge = exports.systemPreferences = exports.shell = exports.Notification = exports.Menu = exports.MenuItem = exports.Tray = exports.nativeImage = exports.protocol = exports.ipcMain = exports.dialog = exports.MessageChannelMain = exports.WebContentsView = exports.View = exports.BrowserWindow = exports.BaseWindow = exports.app = void 0;
+exports.net = exports.globalShortcut = exports.autoUpdater = exports.webUtils = exports.screen = exports.webFrame = exports.webContents = exports.session = exports.ipcRenderer = exports.contextBridge = exports.systemPreferences = exports.shell = exports.Notification = exports.Menu = exports.MenuItem = exports.Tray = exports.nativeImage = exports.protocol = exports.ipcMain = exports.dialog = exports.MessageChannelMain = exports.WebContentsView = exports.View = exports.BrowserWindow = exports.BaseWindow = exports.app = void 0;
 /**
  * Shared Electron mock for all test files.
  *
@@ -114,7 +114,7 @@ const _mockBrowserWindowInstance = {
         id: 1,
         isDestroyed: vitest_1.vi.fn().mockReturnValue(false),
         getType: vitest_1.vi.fn().mockReturnValue('window'),
-        getURL: vitest_1.vi.fn().mockReturnValue('https://127.0.0.1:1234/'),
+        getURL: vitest_1.vi.fn().mockReturnValue('http://127.0.0.1:1234/'),
         send: vitest_1.vi.fn(),
         postMessage: vitest_1.vi.fn(),
         on: vitest_1.vi.fn(),
@@ -169,7 +169,7 @@ exports.WebContentsView = vitest_1.vi.fn().mockImplementation(function () {
             once: vitest_1.vi.fn(),
             removeListener: vitest_1.vi.fn(),
             getType: vitest_1.vi.fn().mockReturnValue('window'),
-            getURL: vitest_1.vi.fn().mockReturnValue('https://127.0.0.1:1234/'),
+            getURL: vitest_1.vi.fn().mockReturnValue('http://127.0.0.1:1234/'),
             setWebRTCIPHandlingPolicy: vitest_1.vi.fn(),
             setWindowOpenHandler: vitest_1.vi.fn(),
             setIgnoreMenuShortcuts: vitest_1.vi.fn(),
@@ -245,6 +245,7 @@ exports.Tray = vitest_1.vi.fn().mockImplementation(function () {
     return {
         setToolTip: vitest_1.vi.fn(),
         setContextMenu: vitest_1.vi.fn(),
+        setTitle: vitest_1.vi.fn(),
         on: vitest_1.vi.fn(),
         destroy: vitest_1.vi.fn(),
     };
@@ -310,6 +311,7 @@ exports.session = {
     defaultSession: {
         on: vitest_1.vi.fn(),
         setProxy: vitest_1.vi.fn().mockResolvedValue(undefined),
+        resolveProxy: vitest_1.vi.fn().mockResolvedValue('DIRECT'),
         closeAllConnections: vitest_1.vi.fn().mockResolvedValue(undefined),
         setCertificateVerifyProc: vitest_1.vi.fn(),
     },
@@ -338,6 +340,7 @@ exports.session = {
             }),
             setPermissionRequestHandler: vitest_1.vi.fn(),
             setPermissionCheckHandler: vitest_1.vi.fn(),
+            setDevicePermissionHandler: vitest_1.vi.fn(),
             webRequest: {
                 onBeforeRequest: vitest_1.vi.fn(),
             },
@@ -349,6 +352,7 @@ exports.session = {
 };
 exports.webContents = {
     fromId: vitest_1.vi.fn(),
+    getAllWebContents: vitest_1.vi.fn(() => []),
 };
 exports.webFrame = {
     executeJavaScript: vitest_1.vi.fn().mockResolvedValue(undefined),
@@ -375,4 +379,13 @@ exports.autoUpdater = {
     once: vitest_1.vi.fn(),
     off: vitest_1.vi.fn(),
     emit: vitest_1.vi.fn(),
+};
+exports.globalShortcut = {
+    register: vitest_1.vi.fn().mockReturnValue(true),
+    unregister: vitest_1.vi.fn(),
+    isRegistered: vitest_1.vi.fn().mockReturnValue(false),
+};
+exports.net = {
+    fetch: vitest_1.vi.fn((...args) => fetch(...args)),
+    request: vitest_1.vi.fn(),
 };

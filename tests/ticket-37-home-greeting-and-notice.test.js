@@ -199,7 +199,7 @@ console.log('\n[9] 键盘快捷键提示（执行 → 排队消息 的悬停说�
 check(
   'Enter 排队说明',
   translateString('Enter Queues after the turn'),
-  'Enter 在当前回合结束后排队'
+  'Enter 在当前轮次结束后排队'
 );
 check(
   'Alt+Enter 立即发送',
@@ -222,7 +222,7 @@ console.log('\n[10] 设置项下拉/开关的选项说明（悬停浮层）');
 check(
   '排队等待说明',
   translateString('Queue until after the current turn.'),
-  '在当前回合结束后排队。'
+  '在当前轮次结束后排队。'
 );
 check(
   '立即发送说明',
@@ -240,9 +240,9 @@ check(
   '智能体在执行终端命令前始终请求确认（允许列表中的命令除外）。'
 );
 check(
-  '终端策略：沙箱内自动执行',
+  '终端策略：沙盒内自动执行',
   translateString('Terminal command automatically proceeds if the command runs inside the sandbox. Otherwise, it requests review.'),
-  '终端命令如果在沙箱内运行，则自动执行；否则会请求审核。'
+  '终端命令如果在沙盒内运行，则自动执行；否则会请求审核。'
 );
 check(
   '终端策略：从不确认（长文案）',

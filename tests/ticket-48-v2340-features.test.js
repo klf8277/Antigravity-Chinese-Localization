@@ -142,7 +142,7 @@ const dictChecks = [
   ['Messages now send immediately. Configure in', '消息现在将立即发送。前往'],
   ['Sync JJ worktrees to head', '将 JJ 工作树同步到 Head'],
   ['Orchestrator Settings', 'Orchestrator 设置'],
-  ['Orchestrator Model', 'Orchestrator 模型'],
+  ['Orchestrator Model', '编排器模型'],
   ['Executor Model', '执行器模型'],
   ["The Orchestrator's own planner", 'Orchestrator 自带规划器'],
   ['Orchestrator', 'Orchestrator'],
@@ -201,7 +201,7 @@ const dynamicChecks = [
   [' menu).', ' 菜单）中查看。'],
   [
     'Telemetry is turned off for your account. This means Antigravity does not collect any of your prompts, content, or model responses, but will still collect general usage patterns (e.g., feature adoption, active user counts).',
-    '您的账号已关闭遥测功能。这意味着 Antigravity 不会收集您的任何提示词、内容或模型回复，但仍会收集常规使用模式（例如功能采用率、活跃用户数）。',
+    '您的账户已关闭遥测功能。这意味着 Antigravity 不会收集您的任何提示词、内容或模型回复，但仍会收集常规使用模式（例如功能采用率、活跃用户数）。',
   ],
   ['Open Accessibility settings', '打开辅助功能设置'],
   ['Reopen Screen Recording settings', '重新打开屏幕录制设置'],

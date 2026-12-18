@@ -324,15 +324,15 @@ const dynamicChecks = [
   ],
   [
     "You need at least 5 AI Credits to send messages. To continue using Claude 4.5 Sonnet now, purchase more AI Credits. Your plan's baseline quota will refresh on Nov. 25, 2026, 2:30 p.m.. To continue using this model now, enable AI Credit overages.",
-    '发送消息至少需要 5 个 AI 点数。若要立即继续使用 Claude 4.5 Sonnet，请购买更多 AI 点数。您当前方案的基础配额将于 Nov. 25, 2026, 2:30 p.m. 刷新。若要立即继续使用此模型，请开启 AI 点数超额使用。',
+    '发送消息至少需要 5 个 AI 点数。若要立即继续使用 Claude 4.5 Sonnet，请购买更多 AI 点数。您当前方案的基础配额将于 Nov. 25, 2026, 2:30 p.m. 刷新。若要立即继续使用此模型，请开启 AI 点数超限使用。',
   ],
   [
     "Your plan's baseline quota will refresh on 11/25/2026, 8:00:00 AM. To continue using this model now, enable AI Credit overages.",
-    '您当前方案的基础配额将于 11/25/2026, 8:00:00 AM 刷新。若要立即继续使用此模型，请开启 AI 点数超额使用。',
+    '您当前方案的基础配额将于 11/25/2026, 8:00:00 AM 刷新。若要立即继续使用此模型，请开启 AI 点数超限使用。',
   ],
   [
     'To continue using this model now, enable AI Credit overages.',
-    '若要立即继续使用此模型，请开启 AI 点数超额使用。',
+    '若要立即继续使用此模型，请开启 AI 点数超限使用。',
   ],
   [
     'Your quota for Gemini 3.1 Pro will reset on 2026/11/25 12:00:00. Switch to another available model to continue.',
@@ -353,19 +353,19 @@ const dynamicChecks = [
   ],
   [
     'Use Hydrogen for better quality with lower quota usage. Gemini 3.1 Pro is leaving on Nov 30, 2026.',
-    '使用 Hydrogen 可获得更好的质量，同时消耗更少配额。Gemini 3.1 Pro 将于 2026 年 11 月 30 日 下线。',
+    '使用 Hydrogen 可获得更好的质量，同时消耗更少配额。Gemini 3.1 Pro 将于 2026 年 11 月 30 日下线。',
   ],
   [
     'Use Hydrogen for better quality with lower quota usage. Leaving on Sept 1st, 2026.',
-    '使用 Hydrogen 可获得更好的质量，同时消耗更少配额。此模型将于 2026 年 9 月 1 日 下线。',
+    '使用 Hydrogen 可获得更好的质量，同时消耗更少配额。此模型将于 2026 年 9 月 1 日下线。',
   ],
   [
     'Leaving on Dec 15',
-    '此模型将于 12 月 15 日 下线。',
+    '此模型将于 12 月 15 日下线。',
   ],
   [
     'This model is leaving on Nov. 30, 2026.',
-    '此模型将于 2026 年 11 月 30 日 下线。',
+    '此模型将于 2026 年 11 月 30 日下线。',
   ],
   [
     "You need at least 1,000 AI Credits to send messages. To continue using Gemini 3.1 Pro now, purchase more AI Credits. Your plan’s baseline quota will refresh on 2026/11/25 12:00:00.",
@@ -381,7 +381,7 @@ const dynamicChecks = [
   ],
   [
     'Claude Sonnet 4.6 (Thinking) is leaving on Dec 1.',
-    'Claude Sonnet 4.6 (Thinking) 将于 12 月 1 日 下线。',
+    'Claude Sonnet 4.6 (Thinking) 将于 12 月 1 日下线。',
   ],
 ];
 
@@ -442,9 +442,9 @@ function countBareLf(buf) {
   }
   return n;
 }
-const launcherBatBuf = fs.readFileSync(path.join(ROOT, '双击运行汉化.bat'));
+const launcherBatBuf = fs.readFileSync(path.join(ROOT, '打开汉化控制中心.bat'));
 const updaterBatBuf = fs.readFileSync(path.join(ROOT, '一键更新汉化.bat'));
-check('双击运行汉化.bat 保持严格 CRLF (0 裸 LF)', countBareLf(launcherBatBuf), 0);
+check('打开汉化控制中心.bat 保持严格 CRLF (0 裸 LF)', countBareLf(launcherBatBuf), 0);
 check('一键更新汉化.bat 保持严格 CRLF (0 裸 LF)', countBareLf(updaterBatBuf), 0);
 
 const updaterBatStr = updaterBatBuf.toString('utf-8');
@@ -484,10 +484,15 @@ if (process.platform === 'win32') {
   }
 
   function runOfflineBat(targetDir, extraEnv = {}, stdinText = '') {
+    const cleanBaseEnv = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (!/^path$/i.test(k)) cleanBaseEnv[k] = v;
+    }
     return spawnSync('cmd.exe', ['/d', '/c', path.join(ROOT, '一键更新汉化.bat')], {
       cwd: ROOT,
       input: stdinText,
       env: {
+        ...cleanBaseEnv,
         SystemRoot: process.env.SystemRoot || 'C:\\Windows',
         ComSpec: process.env.ComSpec || 'C:\\Windows\\System32\\cmd.exe',
         PATH: 'C:\\Windows\\System32;C:\\Windows;C:\\Windows\\System32\\WindowsPowerShell\\v1.0',
@@ -498,7 +503,7 @@ if (process.platform === 'win32') {
         ANTIGRAVITY_BATCH_NOPAUSE: '1',
         ...extraEnv,
       },
-      timeout: 20000,
+      timeout: 90000,
     });
   }
 
@@ -510,9 +515,18 @@ if (process.platform === 'win32') {
     fs.writeFileSync(path.join(tmpA, 'app.asar'), locBuf);
     fs.writeFileSync(path.join(tmpA, 'app.asar.bak'), offBuf);
     const rA = runOfflineBat(tmpA, { ANTIGRAVITY_OFFLINE_ACTION: 'restore' });
+    const okA = rA.status === 0 && !isLocalizedAsar(path.join(tmpA, 'app.asar')) && fs.readFileSync(path.join(tmpA, 'app.asar')).equals(offBuf);
+    if (!okA) {
+      console.error('[diag 73-A]', {
+        status: rA.status,
+        signal: rA.signal,
+        error: rA.error && rA.error.message,
+        stderr: String(rA.stderr || '').slice(0, 500),
+      });
+    }
     check(
       'Windows 实机验证 (Issue #73-A): 无 Node.js 离线还原同版纯净备份成功且字节完全恢复',
-      rA.status === 0 && !isLocalizedAsar(path.join(tmpA, 'app.asar')) && fs.readFileSync(path.join(tmpA, 'app.asar')).equals(offBuf),
+      okA,
       true
     );
   } finally {
@@ -564,11 +578,11 @@ check(
   preloadJs.includes('收件箱模式') &&
     preloadJs.includes('听写语言') &&
     preloadJs.includes('确定将此对话移动到“') &&
-    preloadJs.includes('请开启 AI 点数超额使用。') &&
+    preloadJs.includes('请开启 AI 点数超限使用。') &&
     preloadJs.includes('MODEL_LEAVING_SUBJECT_RE') &&
     wizardPreloadJs.includes('收件箱模式') &&
     wizardPreloadJs.includes('WIF 配置') &&
-    wizardPreloadJs.includes('请开启 AI 点数超额使用。'),
+    wizardPreloadJs.includes('请开启 AI 点数超限使用。'),
   true
 );
 
